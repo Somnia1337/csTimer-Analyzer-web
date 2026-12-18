@@ -12,6 +12,11 @@ export function analysis_info(): any;
 export function analyze_nth_session(n: number): any;
 
 /**
+ * Release a cancelled or failed analysis. Safe after successful completion too.
+ */
+export function clear_analysis(): void;
+
+/**
  * Provides number of sessions to be analyzed.
  */
 export function get_session_count(): number;
@@ -24,7 +29,7 @@ export function get_timings(): any;
 /**
  * Initializes the analysis, parses options and sessions.
  */
-export function init_analysis(options_txt: Uint8Array, data_txt: Uint8Array, canvas: HTMLCanvasElement, locale: string): void;
+export function init_analysis(options_txt: Uint8Array | number[], data_txt: Uint8Array | number[], canvas: HTMLCanvasElement, locale: string): void;
 
 /**
  * Converts the markdown content to HTML, a
@@ -38,16 +43,17 @@ export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly analysis_info: () => [number, number, number];
     readonly analyze_nth_session: (a: number) => [number, number, number];
+    readonly clear_analysis: () => void;
+    readonly get_session_count: () => number;
     readonly get_timings: () => [number, number, number];
     readonly init_analysis: (a: number, b: number, c: number, d: number, e: any, f: number, g: number) => [number, number];
     readonly render_markdown: (a: number, b: number) => any;
-    readonly get_session_count: () => number;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
+    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_exn_store: (a: number) => void;
     readonly __externref_table_alloc: () => number;
     readonly __wbindgen_externrefs: WebAssembly.Table;
-    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __externref_table_dealloc: (a: number) => void;
     readonly __wbindgen_start: () => void;
 }

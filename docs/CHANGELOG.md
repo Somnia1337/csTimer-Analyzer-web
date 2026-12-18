@@ -4,6 +4,39 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.0] - 2026-12-18
+
+### Added
+
+- Show the line number and reason for each invalid analysis option.
+- Report errors in the data file and the number of records skipped. Keep valid solves even if the session name, rank or dates are missing.
+- Add tests for the analyzer, the wasm package and the web app.
+
+### Changed
+
+- Speed up grouping and the calculation of means and averages. PB histories, grouping charts and trending charts now share the results for the same `stats`.
+- Restore the last successful analysis on page reload. Reading the docs, switching languages or aborting an analysis no longer replaces the saved report.
+- Render the navigator once per report and collapse it by default on smaller screens. Wide tables can be scrolled horizontally.
+- Use `—` for unavailable results in the summary. Reject `ao2` since trimming both solves leaves none.
+- Use `Option<Milliseconds>` for the time of a trending point in Rust. Add `clear_analysis()` to the wasm package.
+- Update cargo deps, remove unused deps and check the code with Clippy and Biome.
+
+### Fixed
+
+- Incorrect means and averages due to rounding, overflow or the handling of DNFs.
+- `recent(percentage%)` sometimes included an extra solve. Daylight saving time could also put a solve on the wrong date.
+- An invalid `group` option or a session with no valid times could interrupt the analysis.
+- Grouping charts could miss the slowest solve or cut off the last group. Trending charts could miss isolated points, constant times and solves of 0 ms.
+- Session names, scrambles and comments containing Markdown or HTML could change the layout of the report.
+- Starting another analysis before the previous one finished could mix up the reports.
+- A failure to access browser storage could prevent analysis or clear the report.
+- Some `.txt` files were rejected even though they were valid csTimer exports.
+- Inconsistent languages on the first visit, changes to analysis options lost on reload and hidden navigator links still receiving clicks.
+
+### Documentation
+
+- Update both READMEs with examples of `recent`, notes on `dnfasok` and instructions for running the tests.
+
 ## [0.14.0] - 2026-03-29
 
 ### Added

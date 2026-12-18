@@ -20,7 +20,20 @@ pub struct Session {
 impl Session {
     /// Creates a new `Session` from its fields.
     pub fn from(rank: usize, name: String, date_time: (i64, i64), records: Vec<Record>) -> Self {
-        let records: Vec<Rc<Record>> = records.into_iter().map(Rc::new).collect();
+        Self::from_shared(
+            rank,
+            name,
+            date_time,
+            records.into_iter().map(Rc::new).collect(),
+        )
+    }
+
+    fn from_shared(
+        rank: usize,
+        name: String,
+        date_time: (i64, i64),
+        records: Vec<Rc<Record>>,
+    ) -> Self {
         let records_not_dnf = records
             .iter()
             .filter(|r| !r.solve_state().is_dnf())
@@ -45,17 +58,12 @@ impl Session {
             return None;
         }
 
-        let records_not_dnf = records
-            .iter()
-            .filter(|r| !r.solve_state().is_dnf())
-            .map(Rc::clone)
-            .collect();
-
-        Some(Self {
+        Some(Self::from_shared(
+            self.rank,
+            self.name.clone(),
+            self.date_time,
             records,
-            records_not_dnf,
-            ..self.clone()
-        })
+        ))
     }
 
     /// The name of a `Session`.
@@ -100,7 +108,7 @@ impl Session {
 
 impl fmt::Display for Session {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "[#{}] {}", self.rank(), self.name())
+        write!(f, "[#{}] {}", self.rank(), self.name())
     }
 }
 
@@ -113,13 +121,15 @@ impl Session {
 
                 self.records()
                     .iter()
-                    .skip(self.record_count() - take)
+                    .skip(self.record_count().saturating_sub(take))
                     .map(Rc::clone)
                     .collect()
             }
             TargetRange::Percentage(percentage) => {
-                let p = *percentage as f32 / 100.0;
-                let take = (self.record_count() as f32 * p).ceil() as usize;
+                let count = u64::try_from(self.record_count()).unwrap_or(u64::MAX);
+                let take =
+                    usize::try_from(count.saturating_mul(u64::from(*percentage)).div_ceil(100))
+                        .unwrap_or_else(|_| self.record_count());
 
                 self.records_in_target_range(&TargetRange::SolvesCount(take))
             }
@@ -127,7 +137,7 @@ impl Session {
                 .records()
                 .iter()
                 .filter(|r| {
-                    let date = r.date_time().date_naive();
+                    let date = r.date_time().with_timezone(&chrono::Local).date_naive();
                     date >= *start && end.as_ref().is_none_or(|end| date <= *end)
                 })
                 .cloned()

@@ -1,184 +1,188 @@
+use std::collections::{BTreeMap, HashSet};
+
+use chrono::{DateTime, Local, Offset};
 use serde_json::Value;
-use web_sys::js_sys::Date;
 
 use crate::options::AnalysisOption;
 use crate::record::{Record, SolveState};
 use crate::session::Session;
 use crate::time::Milliseconds;
 
-// Gets the local offset from UTC in seconds.
-fn local_offset_seconds() -> i64 {
-    -Date::new_0().get_timezone_offset() as i64 * 60
-}
-
-/// Parses `Session`s and `Record`s within.
+/// Parse all recoverable sessions, ignoring diagnostics.
 pub fn parse_sessions(input: &str) -> Vec<Session> {
+    parse_sessions_with_errors(input).0
+}
+
+/// Preserve usable records even when their metadata is missing.
+pub fn parse_sessions_with_errors(input: &str) -> (Vec<Session>, Vec<String>) {
     let data: Value = match serde_json::from_str(input) {
-        Ok(json) => json,
-        Err(_) => {
-            return Vec::new();
+        Ok(data) => data,
+        Err(e) => {
+            return (
+                Vec::new(),
+                vec![t!("error.bad-json", line = e.line(), column = e.column()).into_owned()],
+            );
         }
     };
-
-    let session_metadata = parse_session_metadata(&data);
-
+    let Some(root) = data.as_object() else {
+        return (Vec::new(), vec![t!("error.bad-root").into_owned()]);
+    };
+    let metadata = data
+        .pointer("/properties/sessionData")
+        .and_then(Value::as_str)
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .unwrap_or_default();
     let mut sessions = Vec::new();
-    if let Some(obj) = data.as_object() {
-        let offset = local_offset_seconds();
+    let mut errors = Vec::new();
+    let mut ranks = HashSet::new();
+    let mut found = false;
 
-        for (key, value) in obj {
-            if key.starts_with("session")
-                && let Some(id) = key
-                    .strip_prefix("session")
-                    .and_then(|id| id.parse::<usize>().ok())
-            {
-                let records = parse_records(value, offset);
-                if records.is_empty() {
-                    continue;
+    for (key, value) in root {
+        let Some(id) = key
+            .strip_prefix("session")
+            .and_then(|s| s.parse::<usize>().ok())
+        else {
+            continue;
+        };
+        found = true;
+        let Some(rows) = value.as_array() else {
+            errors.push(t!("error.bad-session", id = id).into_owned());
+            continue;
+        };
+        let records = parse_records(rows, id, &mut errors);
+        let Some(first) = records.first() else {
+            continue;
+        };
+        let meta = metadata.get(id.to_string()).unwrap_or(&Value::Null);
+        let rank = meta
+            .get("rank")
+            .and_then(Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|&n| n > 0 && ranks.insert(n))
+            .unwrap_or_else(|| {
+                let mut rank = id.max(1);
+                while !ranks.insert(rank) {
+                    rank = rank.checked_add(1).unwrap_or(1);
                 }
+                errors.push(t!("error.bad-rank", id = id, rank = rank).into_owned());
+                rank
+            });
+        let name = meta
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| rank.to_string(), str::to_owned);
 
-                if let Some((_, name, rank, date_time)) =
-                    session_metadata.iter().find(|(sid, _, _, _)| *sid == id)
-                {
-                    sessions.push(Session::from(
-                        *rank,
-                        if name.is_empty() {
-                            rank.to_string()
-                        } else {
-                            name.trim().to_owned()
-                        },
-                        (date_time.0 + offset, date_time.1 + offset),
-                        records,
-                    ));
-                }
+        let first_time = first.date_time().timestamp();
+        let actual = records
+            .iter()
+            .fold((first_time, first_time), |(min, max), r| {
+                let epoch = r.date_time().timestamp();
+                (min.min(epoch), max.max(epoch))
+            });
+        let range = meta
+            .get("date")
+            .and_then(|dates| Some((timestamp(dates.get(0)?)?, timestamp(dates.get(1)?)?)))
+            .filter(|&(start, end)| start <= actual.0 && end >= actual.1)
+            .unwrap_or_else(|| {
+                errors.push(t!("error.bad-date", id = id).into_owned());
+                actual
+            });
+        sessions.push(Session::from(rank, name, range, records));
+    }
+    if !found {
+        errors.push(t!("error.bad-root").into_owned());
+    }
+    sessions.sort_unstable_by_key(Session::rank);
+    (sessions, errors)
+}
+
+// Store UTC seconds and apply the offset for each instant only when needed.
+fn timestamp(value: &Value) -> Option<i64> {
+    let seconds = value.as_i64()?;
+    let utc = DateTime::from_timestamp(seconds, 0)?;
+    utc.naive_utc()
+        .checked_add_offset(utc.with_timezone(&Local).offset().fix())?;
+    Some(seconds)
+}
+
+fn parse_records(rows: &[Value], id: usize, errors: &mut Vec<String>) -> Vec<Record> {
+    // Keep diagnostics bounded even when an entire session is malformed.
+    let mut skipped = BTreeMap::new();
+    let mut records = Vec::new();
+    for (position, row) in (1_usize..).zip(rows) {
+        match parse_record(row) {
+            Ok(record) => records.push(record),
+            Err(reason) => {
+                let entry = skipped.entry(reason).or_insert((position, 0_usize));
+                entry.1 = entry.1.saturating_add(1);
             }
         }
     }
-
-    sessions.sort_unstable_by_key(super::session::Session::rank);
-
-    sessions
-}
-
-/// Parses `Record`s in a `Session`.
-fn parse_records(session: &Value, offset: i64) -> Vec<Record> {
-    session
-        .as_array()
-        .iter()
-        .next()
-        .unwrap_or(&&Vec::new())
-        .iter()
-        .filter_map(|r| {
-            let mut solve_state = match r.get(0)?.get(0)?.as_i64()? {
-                0 => SolveState::Ok,
-                2000 => SolveState::Plus2,
-                -1 => SolveState::Dnf,
-                _ => return None,
-            };
-
-            let mut time_millis = r.get(0)?.get(1)?.as_i64()?;
-            if time_millis < 0 {
-                time_millis = -time_millis;
-                solve_state = SolveState::Dnf;
-            } else if solve_state.is_plus2() {
-                time_millis += 2000;
-            }
-
-            let scramble = r.get(1)?.as_str()?.to_string();
-            let comment = r
-                .get(2)?
-                .as_str()?
-                .to_string()
-                .trim()
-                .replace("\\\"", "\"")
-                .replace("\\\\", "\\")
-                .replace('*', "\\*");
-            let time_epoch = r.get(3)?.as_i64()?;
-
-            Some(Record::from(
-                solve_state,
-                time_millis as Milliseconds,
-                scramble,
-                comment,
-                time_epoch + offset,
-            ))
-        })
-        .collect()
-}
-
-/// Parses metadata for every `Session`.
-fn parse_session_metadata(json: &Value) -> Vec<(usize, String, usize, (i64, i64))> {
-    let session_data = json.get("properties").and_then(|p| p.get("sessionData"));
-    if session_data.is_none() {
-        return Vec::new();
+    for (key, (first, count)) in skipped {
+        errors.push(
+            t!(
+                "error.skipped",
+                id = id,
+                count = count,
+                first = first,
+                reason = t!(key)
+            )
+            .into_owned(),
+        );
     }
+    records
+}
 
-    let data_str = session_data
-        .unwrap_or(&Value::Null)
-        .as_str()
-        .unwrap_or("{}");
-    let data: Value = match serde_json::from_str(data_str) {
-        Ok(json) => json,
-        Err(_) => {
-            return Vec::new();
-        }
+fn parse_record(row: &Value) -> Result<Record, &'static str> {
+    let timing = row.get(0).ok_or("error.shape")?;
+    let mut state = match timing.get(0).and_then(Value::as_i64) {
+        Some(0) => SolveState::Ok,
+        Some(2000) => SolveState::Plus2,
+        Some(-1) => SolveState::Dnf,
+        _ => return Err("error.shape"),
     };
-
-    let mut session_data = Vec::new();
-
-    if let Some(obj) = data.as_object() {
-        for (key, value) in obj {
-            let id: usize = key.parse().unwrap_or_default();
-            let name = value
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            let rank = value
-                .get("rank")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or_default() as usize;
-
-            let date1 = value
-                .get("date")
-                .and_then(|v| v.get(0))
-                .and_then(serde_json::Value::as_i64)
-                .unwrap_or_default();
-            let date2 = value
-                .get("date")
-                .and_then(|v| v.get(1))
-                .and_then(serde_json::Value::as_i64)
-                .unwrap_or_default();
-
-            session_data.push((id, name, rank, (date1, date2)));
-        }
+    let raw = timing.get(1).and_then(Value::as_i64).ok_or("error.time")?;
+    let mut millis = Milliseconds::try_from(raw.unsigned_abs()).map_err(|_| "error.time")?;
+    if raw < 0 {
+        state = SolveState::Dnf;
+    } else if state.is_plus2() {
+        millis = millis.checked_add(2000).ok_or("error.time")?;
     }
-
-    session_data
-}
-
-/// Applies sanitization to the options string.
-fn sanitize_options(options: &str) -> Vec<String> {
-    options
-        .lines()
-        .map(|op| {
-            let end = op.to_string().find('#').unwrap_or(op.len());
-            op[0..end].trim().to_lowercase()
-        })
-        .filter(|op| !op.is_empty())
-        .collect()
+    let scramble = row.get(1).and_then(Value::as_str).ok_or("error.shape")?;
+    let comment = row.get(2).and_then(Value::as_str).ok_or("error.shape")?;
+    let epoch = row.get(3).and_then(timestamp).ok_or("error.epoch")?;
+    Ok(Record::from(
+        state,
+        millis,
+        scramble.to_owned(),
+        comment.trim().to_owned(),
+        epoch,
+    ))
 }
 
 /// Parses options and removes duplicates.
 pub fn parse_options(options: &str) -> Vec<AnalysisOption> {
-    let options = sanitize_options(options);
+    parse_options_with_errors(options).0
+}
 
-    let mut seen = std::collections::HashSet::with_capacity(options.len());
-    let options: Vec<AnalysisOption> = options
-        .into_iter()
-        .filter_map(|s| AnalysisOption::try_from(s.as_str()).ok())
-        .filter(|s| seen.insert(s.clone()))
-        .collect();
-
-    options
+pub(crate) fn parse_options_with_errors(options: &str) -> (Vec<AnalysisOption>, Vec<String>) {
+    let mut seen = HashSet::new();
+    let mut parsed = Vec::new();
+    let mut errors = Vec::new();
+    for (line, text) in (1_usize..).zip(options.lines()) {
+        let text = text.split_once('#').map_or(text, |(op, _)| op).trim();
+        if text.is_empty() {
+            continue;
+        }
+        match AnalysisOption::try_from(text.to_ascii_lowercase().as_str()) {
+            Ok(op) if seen.insert(op.clone()) => parsed.push(op),
+            Ok(_) => {}
+            Err(reason) => {
+                errors.push(t!("error.option-line", line = line, reason = reason).into_owned());
+            }
+        }
+    }
+    (parsed, errors)
 }

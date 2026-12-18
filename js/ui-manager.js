@@ -1,28 +1,18 @@
 import { CONFIG } from "./constants.js";
-import { AppError, ERROR_TYPES } from "./error-handler.js";
+import { AppError } from "./error-handler.js";
 
 export function validateFile(file) {
-  if (!file) {
-    throw new AppError(ERROR_TYPES.VALIDATION, "noFile");
+  if (!file) throw new AppError("noFile");
+  if (file.size > CONFIG.FILE.MAX_SIZE_MB * 1024 * 1024) {
+    throw new AppError("tooLarge");
   }
-
-  const maxSize = CONFIG.FILE.MAX_SIZE_MB * 1024 * 1024;
-  if (file.size > maxSize) {
-    throw new AppError(ERROR_TYPES.FILE, "tooLarge");
+  // Browsers may omit the MIME type or report application/octet-stream.
+  // The parser validates the actual UTF-8 and JSON content.
+  if (!file.name.toLowerCase().endsWith(".txt")) {
+    throw new AppError("invalidFileType");
   }
-
-  const isTxt =
-    file.name.toLowerCase().endsWith(".txt") && file.type === "text/plain";
-  if (!isTxt) {
-    throw new AppError(ERROR_TYPES.VALIDATION, "invalidFileType");
-  }
-
-  return true;
 }
 
-export function sanitizeInput(input) {
-  if (!input || input.trim() === "") {
-    throw new AppError(ERROR_TYPES.VALIDATION, "emptyOptions");
-  }
-  return input.trim();
+export function scrollInto(element) {
+  element.scrollIntoView({ behavior: "smooth", block: "start" });
 }

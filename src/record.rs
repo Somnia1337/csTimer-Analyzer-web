@@ -100,6 +100,20 @@ impl Record {
     }
 }
 
+/// Keep imported text literal inside Markdown, including links and inline HTML.
+pub(crate) fn markdown_text(text: &str) -> String {
+    use std::fmt::Write;
+    let mut output = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch.is_ascii_punctuation() || ch.is_ascii_control() {
+            let _ = write!(output, "&#{};", u32::from(ch));
+        } else {
+            output.push(ch);
+        }
+    }
+    output
+}
+
 impl fmt::Display for Record {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let cs = t!("colon-space");
@@ -109,17 +123,11 @@ impl fmt::Display for Record {
             format!("- {}{cs}**{}**\n", t!("record.state"), self.solve_state)
         };
 
-        let scramble = if self.scramble.contains('\n') {
-            format!(
-                r"
-```
-{}
-```
-",
-                self.scramble
-            )
+        let text = markdown_text(self.scramble());
+        let scramble = if self.scramble().contains('\n') {
+            format!("<pre><code>{}</code></pre>", text)
         } else {
-            format!("<i>{}</i>", self.scramble)
+            format!("<i>{}</i>", text)
         };
 
         let comment = if self.comment.is_empty() {
@@ -128,7 +136,7 @@ impl fmt::Display for Record {
             format!(
                 "- {}{cs}<strong>{}</strong>\n",
                 t!("record.comment"),
-                self.comment
+                markdown_text(self.comment()).replace("&#10;", "<br>")
             )
         };
 
@@ -136,9 +144,8 @@ impl fmt::Display for Record {
             f,
             "@{}\n\n{}- {}{cs}`{}`\n- {}{cs}{}\n{}",
             self.date_time()
-                .to_string()
-                .strip_suffix(" UTC")
-                .unwrap_or_default(),
+                .with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M:%S"),
             solve_state,
             t!("record.time"),
             self.time.to_readable_string(),

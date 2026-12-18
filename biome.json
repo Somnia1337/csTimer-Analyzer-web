@@ -1,0 +1,16 @@
+{
+  "files": {
+    "includes": ["biome.json", "index.html", "js/**", "css/**", "tests/**/*.mjs", "tests/**/*.cjs"]
+  },
+  "formatter": {
+    "indentStyle": "space",
+    "lineWidth": 100
+  },
+  "html": {
+    "formatter": {
+      "enabled": true,
+      "indentWidth": 4,
+      "indentScriptAndStyle": true
+    }
+  }
+}

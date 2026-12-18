@@ -8,13 +8,22 @@ export const locales = {
     "cstimer-data": "csTimer Data",
     "example-file": "use example file",
     "example-file-loading": "Loading...",
-    "example-file-error": "Error loading example",
-    "no-upload":
-      "Your data will not be uploaded.<br/>All computations are done in your browser.",
+    "no-upload": "Your data will not be uploaded.\nAll computations are done in your browser.",
     "waiting-for-file": "Waiting for data file selection...",
     outline: "Outline",
     "textarea-placeholder": "Enter your analysis options here...",
-    "new-locale": "Language set to English, please re-analyze manually",
+    noFile: "Select a csTimer file.",
+    tooLarge: "The file exceeds 256 MiB.",
+    invalidFileType: "Select a .txt file.",
+    emptyOptions: "Enter analysis options.",
+    encodingError: "The data file must use UTF-8 encoding.",
+    readError: "Could not read the file. Select it again.",
+    analysisError: "Analysis failed. Check the file and try again.",
+    loadError: "Could not load the analysis module. Try again.",
+    networkError: "Download failed. Check your connection and try again.",
+    cacheError: "Report displayed but not saved. Refreshing may restore an earlier report.",
+    restoreError: "Could not restore the previous report. You can still analyze a file.",
+    preferenceError: "Settings could not be saved. Changes apply to this page only.",
     report: "Report",
     "report-example": "Report (example file)",
   },
@@ -27,12 +36,22 @@ export const locales = {
     "cstimer-data": "csTimer 数据",
     "example-file": "使用示例数据",
     "example-file-loading": "加载中...",
-    "example-file-error": "示例加载错误",
-    "no-upload": "你的数据不会被上传<br/>浏览器完成所有计算",
+    "no-upload": "你的数据不会被上传\n浏览器完成所有计算",
     "waiting-for-file": "等待选择数据文件...",
     outline: "大纲",
     "textarea-placeholder": "输入你的分析选项...",
-    "new-locale": "语言切换为中文，请手动重新分析",
+    noFile: "请选择 csTimer 数据文件。",
+    tooLarge: "文件超过 256 MiB。",
+    invalidFileType: "请选择 .txt 文件。",
+    emptyOptions: "请输入分析选项。",
+    encodingError: "请使用 UTF-8 编码的数据文件。",
+    readError: "无法读取文件，请重新选择。",
+    analysisError: "分析失败，请检查数据后重试。",
+    loadError: "分析模块加载失败，请重试。",
+    networkError: "下载失败，请检查网络后重试。",
+    cacheError: "报告已显示，但未能保存。刷新后可能恢复较早的报告。",
+    restoreError: "上次报告恢复失败，仍可选择文件进行分析。",
+    preferenceError: "设置未能保存，本次更改仅在当前页面生效。",
     report: "分析报告",
     "report-example": "分析报告 (示例文件)",
   },
@@ -98,3 +117,17 @@ recent(2025-01-01, 2025-12-31) # 日期范围
 # 有注释的记录
 commented`,
 };
+
+export let locale;
+export let dictionary;
+
+export function setLanguage(language) {
+  locale = language?.trim().toLowerCase() === "en" ? "en" : "zh-CN";
+  dictionary = locales[locale];
+  document.documentElement.lang = locale;
+  document.querySelectorAll("[i18n]").forEach((el) => {
+    const text = dictionary[el.getAttribute("i18n")];
+    if (el.tagName === "TEXTAREA") el.placeholder = text;
+    else el.textContent = text;
+  });
+}

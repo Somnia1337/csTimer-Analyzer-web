@@ -1,17 +1,21 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 
 use chrono::NaiveDate;
 use plotters::prelude::*;
 use plotters_canvas::CanvasBackend;
-use web_sys::HtmlCanvasElement;
+use wasm_bindgen::JsCast;
+use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 use crate::options::StatsType;
 use crate::record::{Record, SolveState};
 use crate::session::{GroupTime, Session};
 use crate::time::{AsSeconds, HumanReadable, Milliseconds, Seconds};
 
-const CUT_OFF: f32 = 0.05;
+/// The one-based solve number and its result. A zero time is still a result.
+pub type TrendPoint = (usize, Option<Milliseconds>);
+
+const TRIM_DIVISOR: usize = 20; // Trim 5% from each end.
 
 const MARGIN: i32 = 20;
 const SPACING_RATE: f32 = 0.05;
@@ -20,112 +24,136 @@ const STROKE_WIDTH: u32 = 4;
 const AXIS_DESC_FONT_SIZE: i32 = 40;
 const CAPTION_FONT_SIZE: i32 = 48;
 const LABEL_AREA_SIZE: i32 = 160;
+const RIGHT_TICK_SPACE: i32 = 100;
 const LABEL_FONT_SIZE: i32 = 32;
 
 const MONOSPACE: &str = "JetBrains Mono, Consolas, Courier New, monospace";
 const PLOT_COLOR: RGBColor = RGBColor(91, 169, 253);
 
-/// The plain arithmetic mean over a sum of
-/// Milliseconds, rounds at 1 millis.
-fn round_mean(sum: Milliseconds, count: usize) -> Milliseconds {
-    (sum as f32 / count as f32).round() as Milliseconds
-}
-
-impl Session {
-    /// Best and worst solve times that are not DNF.
-    fn best_and_worst(&self) -> (Milliseconds, Milliseconds) {
-        self.records_not_dnf()
-            .iter()
-            .map(|r| r.time())
-            .fold((u32::MAX, u32::MIN), |(best, worst), time| {
-                (best.min(time), worst.max(time))
-            })
-    }
-
-    /// Mean of solve times that are not DNF.
-    fn mean(&self, dnfasok: bool) -> Milliseconds {
-        let iter = if dnfasok {
-            self.records()
-        } else {
-            self.records_not_dnf()
-        };
-        let sum: Milliseconds = iter.iter().map(|r| r.time()).sum();
-
-        round_mean(sum, iter.len())
-    }
-
-    /// Count of `Record`s with the specified `SolveState`.
-    fn count_solve_state(&self, is_state: &dyn Fn(SolveState) -> bool) -> usize {
-        self.records()
-            .iter()
-            .filter(|r| is_state(r.solve_state()))
-            .count()
-    }
-
-    /// Stats a single solve, or the mean or average over some solves.
-    fn stats(&self, pos: usize, s_type: &StatsType, dnfasok: bool) -> Option<Milliseconds> {
-        match s_type {
-            StatsType::Single => {
-                let r = &self.records()[pos];
-
-                if r.solve_state().is_dnf() {
-                    None
-                } else {
-                    Some(r.time())
-                }
-            }
-
-            StatsType::Mean(s_scale) => {
-                let chunk = &self.records()[pos + 1 - s_scale..=pos];
-
-                if chunk.iter().any(|r| r.solve_state().is_dnf() && !dnfasok) {
-                    None
-                } else {
-                    Some(round_mean(chunk.iter().map(|r| r.time()).sum(), *s_scale))
-                }
-            }
-
-            StatsType::Average(s_scale) => {
-                let chunk = &self.records()[pos + 1 - s_scale..=pos];
-                let cut_off = (*s_scale as f32 * CUT_OFF).ceil() as usize;
-                let take = s_scale.saturating_sub(cut_off * 2);
-
-                if take == 0
-                    || chunk
-                        .iter()
-                        .filter(|r| r.solve_state().is_dnf() && !dnfasok)
-                        .count()
-                        > cut_off
-                {
-                    None
-                } else {
-                    let mut chunk: Vec<Milliseconds> = chunk
-                        .iter()
-                        .map(|r| {
-                            if r.solve_state().is_dnf() && !dnfasok {
-                                u32::MAX
-                            } else {
-                                r.time()
-                            }
-                        })
-                        .collect();
-                    chunk.sort_unstable();
-
-                    Some(round_mean(
-                        chunk.iter().skip(cut_off).take(take).sum(),
-                        take,
-                    ))
-                }
-            }
+// Measure on the canvas because DOM text can wrap at the viewport width.
+fn caption_font(text: &str, canvas: &HtmlCanvasElement) -> FontDesc<'static> {
+    let font = (MONOSPACE, CAPTION_FONT_SIZE).into_font();
+    let available = f64::from(canvas.width()) - f64::from(2 * MARGIN + RIGHT_TICK_SPACE);
+    if let Ok(Some(context)) = canvas.get_context("2d")
+        && let Ok(ctx) = context.dyn_into::<CanvasRenderingContext2d>()
+    {
+        ctx.set_font(&format!("{}px {}", CAPTION_FONT_SIZE, MONOSPACE));
+        if let Ok(metrics) = ctx.measure_text(text)
+            && metrics.width() > available
+            && available > 0.0
+        {
+            return font.resize(f64::from(CAPTION_FONT_SIZE) * available / metrics.width());
         }
     }
+    font
+}
 
-    /// All non-DNF data of the specified `StatsType` over the `Session`.
-    fn stats_data(&self, s_type: &StatsType, dnfasok: bool) -> Vec<Milliseconds> {
-        (0..self.record_count())
-            .skip(s_type.scale() - 1)
-            .filter_map(|i| self.stats(i, s_type, dnfasok))
-            .collect()
+/// Round to the nearest millisecond, with half milliseconds rounded up.
+fn round_mean(times: impl ExactSizeIterator<Item = Milliseconds>) -> Option<Milliseconds> {
+    let count = times.len();
+    let sum = times.map(u64::from).try_fold(0_u64, u64::checked_add)?;
+    rounded(sum, count)
+}
+
+fn rounded(sum: u64, count: usize) -> Option<Milliseconds> {
+    let count = u64::try_from(count).ok()?;
+    let quotient = sum.checked_div(count)?;
+    let round_up = sum.checked_rem(count)? >= count.div_ceil(2);
+    Milliseconds::try_from(quotient.checked_add(u64::from(round_up))?).ok()
+}
+
+fn bounds(mut times: impl Iterator<Item = Milliseconds>) -> Option<(Milliseconds, Milliseconds)> {
+    let first = times.next()?;
+    Some(times.fold((first, first), |(min, max), time| {
+        (min.min(time), max.max(time))
+    }))
+}
+
+fn auto_interval(range: Option<(Milliseconds, Milliseconds)>) -> Milliseconds {
+    const GRAIN: u32 = 100;
+    const TARGET_GROUPS: u32 = 24;
+    let span = range.map_or(0, |(min, max)| max.abs_diff(min));
+    let lower = (span / TARGET_GROUPS / GRAIN).max(1).saturating_mul(GRAIN);
+    let upper = lower.saturating_add(GRAIN);
+    let distance = |step| {
+        span.checked_div(step)
+            .unwrap_or_default()
+            .abs_diff(TARGET_GROUPS)
+    };
+    if distance(upper) < distance(lower) {
+        upper
+    } else {
+        lower
+    }
+}
+
+fn group_times(data: impl IntoIterator<Item = Milliseconds>, step: Milliseconds) -> Vec<GroupTime> {
+    // Sparse bins keep memory proportional to the number of solves even for a 1 ms step.
+    let mut bins = BTreeMap::new();
+    for time in data {
+        let start = time.saturating_sub(time.checked_rem(step).unwrap_or_default());
+        let count = bins.entry(start).or_insert(0_usize);
+        *count = count.saturating_add(1);
+    }
+    bins.into_iter().collect()
+}
+
+// Sort DNFs last and use the record index to distinguish ties.
+type Entry = (bool, Milliseconds, usize);
+
+#[derive(Default)]
+struct Window {
+    low: BTreeSet<Entry>,
+    middle: BTreeSet<Entry>,
+    high: BTreeSet<Entry>,
+    sum: u64,
+    dnfs: usize,
+}
+
+impl Window {
+    // The two tails each hold at most cut elements. Only the middle contributes.
+    fn insert(&mut self, mut entry: Entry, cut: usize) {
+        if cut != 0 {
+            self.low.insert(entry);
+            if self.low.len() <= cut {
+                return;
+            }
+            let Some(next) = self.low.pop_last() else {
+                return;
+            };
+            self.high.insert(next);
+            if self.high.len() <= cut {
+                return;
+            }
+            let Some(next) = self.high.pop_first() else {
+                return;
+            };
+            entry = next;
+            self.middle.insert(entry);
+        }
+        self.sum = self.sum.saturating_add(u64::from(entry.1));
+        self.dnfs = self.dnfs.saturating_add(usize::from(entry.0));
+    }
+
+    fn remove(&mut self, old: Entry, cut: usize) {
+        let leaving = if cut == 0 || self.middle.remove(&old) {
+            old
+        } else if self.low.remove(&old) {
+            let Some(next) = self.middle.pop_first() else {
+                return;
+            };
+            self.low.insert(next);
+            next
+        } else {
+            self.high.remove(&old);
+            let Some(next) = self.middle.pop_last() else {
+                return;
+            };
+            self.high.insert(next);
+            next
+        };
+        self.sum = self.sum.saturating_sub(u64::from(leaving.1));
+        self.dnfs = self.dnfs.saturating_sub(usize::from(leaving.0));
     }
 }
 
@@ -134,52 +162,75 @@ impl Session {
     pub fn days_with_record(&self) -> usize {
         self.records()
             .iter()
-            .map(|r| r.date_time().date_naive())
+            .map(|r| r.date_time().with_timezone(&chrono::Local).date_naive())
             .collect::<HashSet<NaiveDate>>()
             .len()
     }
 
-    /// The best, worst, mean and average solve times of the `Session`,
-    /// where the average could be DNF represented by `None`.
+    /// Missing single results and empty means have no numeric value.
     pub fn summary(
         &self,
         dnfasok: bool,
     ) -> (
-        Milliseconds,
-        Milliseconds,
-        Milliseconds,
+        Option<Milliseconds>,
+        Option<Milliseconds>,
+        Option<Milliseconds>,
         Option<Milliseconds>,
     ) {
-        let record_count = self.record_count();
-        let (best, worst) = self.best_and_worst();
-        let mean = self.mean(dnfasok);
-        let average = self.stats(record_count - 1, &StatsType::Average(record_count), dnfasok);
-
-        (best, worst, mean, average)
+        let range = bounds(self.records_not_dnf().iter().map(|r| r.time()));
+        let records = if dnfasok {
+            self.records()
+        } else {
+            self.records_not_dnf()
+        };
+        let mean = round_mean(records.iter().map(|r| r.time()));
+        let count = self.record_count();
+        // A one-off summary only needs one sort, not a rolling window.
+        let cut = count.div_ceil(TRIM_DIVISOR);
+        let take = count.saturating_sub(cut.saturating_mul(2));
+        let average = if take == 0 || count.saturating_sub(records.len()) > cut {
+            None
+        } else {
+            let mut times: Vec<_> = records.iter().map(|r| r.time()).collect();
+            times.sort_unstable();
+            round_mean(times.into_iter().skip(cut).take(take))
+        };
+        (range.map(|r| r.0), range.map(|r| r.1), mean, average)
     }
 
-    /// The counts of solve states of the `Session`.
+    /// Count penalties among valid singles. The remaining records are DNFs.
     pub fn solve_states(&self) -> (usize, usize, usize) {
+        let valid = self.record_not_dnf_count();
+        let plus2 = self
+            .records_not_dnf()
+            .iter()
+            .filter(|r| r.solve_state() == SolveState::Plus2)
+            .count();
         (
-            self.count_solve_state(&SolveState::is_ok),
-            self.count_solve_state(&SolveState::is_plus2),
-            self.count_solve_state(&SolveState::is_dnf),
+            valid.saturating_sub(plus2),
+            plus2,
+            self.record_count().saturating_sub(valid),
         )
     }
 
-    /// `Record`s that breaked the personal best of the
+    /// `Record`s that broke the personal best of the
     /// specified `StatsType`, with its index and the new PB.
     pub fn pbs(&self, s_type: &StatsType, dnfasok: bool) -> Vec<(usize, Milliseconds, Rc<Record>)> {
-        let s_scale = s_type.scale();
-        let mut pb = u32::MAX;
-        let mut pbs = Vec::new();
+        self.pbs_from_trend(&self.trend(s_type, dnfasok))
+    }
 
-        for (i, record) in self.records().iter().enumerate().skip(s_scale - 1) {
-            if let Some(stats) = self.stats(i, s_type, dnfasok)
-                && stats < pb
+    pub(crate) fn pbs_from_trend(
+        &self,
+        trend: &[TrendPoint],
+    ) -> Vec<(usize, Milliseconds, Rc<Record>)> {
+        let mut pb = None;
+        let mut pbs = Vec::new();
+        for (i, (record, &(_, value))) in self.records().iter().zip(trend).enumerate() {
+            if let Some(stats) = value
+                && pb.is_none_or(|previous| stats < previous)
             {
-                pb = stats;
-                pbs.push((i, pb, Rc::clone(record)));
+                pb = Some(stats);
+                pbs.push((i, stats, Rc::clone(record)));
             }
         }
 
@@ -187,88 +238,79 @@ impl Session {
     }
 
     /// A trend of time of pbs over solves.
-    pub fn pbs_trends(&self, pbs: &[(usize, Milliseconds, Rc<Record>)]) -> Vec<(usize, u32)> {
-        let n = self.record_count();
-        let mut trends: Vec<(usize, u32)> = (0..n).map(|i| (i + 1, 0)).collect();
-
-        pbs.windows(2).for_each(|w| {
-            let (start, pb) = (w[0].0, w[0].1);
-            let end = w[1].0;
-            trends[start..end].iter_mut().for_each(|p| p.1 = pb);
-        });
-
-        if let Some(&(last, pb, _)) = pbs.last() {
-            trends[last..n].iter_mut().for_each(|p| p.1 = pb);
-        }
-
-        trends
+    pub fn pbs_trends(&self, pbs: &[(usize, Milliseconds, Rc<Record>)]) -> Vec<TrendPoint> {
+        let mut changes = pbs.iter().peekable();
+        let mut current = None;
+        (1..=self.record_count())
+            .enumerate()
+            .map(|(i, solve)| {
+                if let Some((_, pb, _)) = changes.next_if(|entry| entry.0 == i) {
+                    current = Some(*pb);
+                }
+                (solve, current)
+            })
+            .collect()
     }
 
-    /// Decides a proper interval for grouping in case it's 0.
+    /// Auto interval for single solves.
     pub fn decide_interval(&self) -> Milliseconds {
-        const GRAIN: Milliseconds = 100;
-        const TARGET_GROUPS: u32 = 24;
-
-        let (best, worst) = self.best_and_worst();
-        let diff = worst - best;
-        let (mut closest, mut k) = (Milliseconds::MAX, 1);
-
-        for i in 1..(diff / GRAIN) {
-            let interval = i * GRAIN;
-            let groups = diff / interval;
-            let delta = groups.abs_diff(TARGET_GROUPS);
-
-            if delta <= closest {
-                closest = delta;
-                k = i;
-            } else {
-                break;
-            }
-        }
-
-        k * GRAIN
+        auto_interval(bounds(self.records_not_dnf().iter().map(|r| r.time())))
     }
 
-    /// Splits times of the specified `StatsType`
-    /// into groups, by a fixed interval.
+    /// Non-empty bins sorted by their inclusive lower bound.
     pub fn group(
         &self,
         interval: Milliseconds,
         s_type: &StatsType,
         dnfasok: bool,
     ) -> Vec<GroupTime> {
-        let data = self.stats_data(s_type, dnfasok);
-        let (mut min, mut max) = (
-            data.iter().min().copied().unwrap_or_default(),
-            data.iter().max().copied().unwrap_or_default(),
-        );
-        min = min / interval * interval;
-        max = max.div_ceil(interval) * interval;
-
-        let mut groups = Vec::with_capacity(((max - min) / interval + 1) as usize);
-
-        for start in (min..max).step_by(interval as usize) {
-            let record_count = data
-                .iter()
-                .filter(|t| **t >= start && **t < start + interval)
-                .count();
-
-            groups.push((start, record_count));
-        }
-
-        groups
+        Self::group_trend(interval, &self.trend(s_type, dnfasok)).1
     }
 
-    /// A trend of time of the specified type over solves.
-    pub fn trend(&self, s_type: &StatsType, dnfasok: bool) -> Vec<(usize, u32)> {
-        let s_scale = s_type.scale();
-        let mut trends: Vec<(usize, u32)> = (0..self.record_count()).map(|i| (i + 1, 0)).collect();
+    pub(crate) fn group_trend(
+        interval: Milliseconds,
+        trend: &[TrendPoint],
+    ) -> (Milliseconds, Vec<GroupTime>) {
+        let scores = trend.iter().filter_map(|p| p.1);
+        let step = if interval == 0 {
+            auto_interval(bounds(scores.clone()))
+        } else {
+            interval
+        };
+        (step, group_times(scores, step))
+    }
 
-        for (i, _) in self.records().iter().enumerate().skip(s_scale - 1) {
-            trends[i].1 = self.stats(i, s_type, dnfasok).unwrap_or_default();
-        }
-
-        trends
+    /// A moving mean needs only a running sum. A trimmed average also maintains
+    /// ordered tails, so sliding a window never requires sorting it again.
+    pub fn trend(&self, s_type: &StatsType, dnfasok: bool) -> Vec<TrendPoint> {
+        let scale = s_type.scale();
+        let cut = if matches!(s_type, StatsType::Average(_)) {
+            scale.div_ceil(TRIM_DIVISOR)
+        } else {
+            0
+        };
+        let take = scale.saturating_sub(cut.saturating_mul(2));
+        let count_dnf = !dnfasok || matches!(s_type, StatsType::Single);
+        let entry = |i, r: &Record| (count_dnf && r.solve_state().is_dnf(), r.time(), i);
+        let mut window = Window::default();
+        (1..)
+            .zip(self.records())
+            .enumerate()
+            .map(|(i, (number, record))| {
+                window.insert(entry(i, record), cut);
+                if let Some(old) = i.checked_sub(scale)
+                    && let Some(r) = self.records().get(old)
+                {
+                    window.remove(entry(old, r), cut);
+                }
+                let result = if number >= scale && window.dnfs == 0 {
+                    rounded(window.sum, take)
+                } else {
+                    None
+                };
+                (number, result)
+            })
+            .collect()
     }
 
     /// Draws an image on canvas, visualizes grouping results.
@@ -281,7 +323,18 @@ impl Session {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let count_max = groups.iter().map(|g| g.1).max().unwrap_or_default();
 
-        let (t_min, t_max) = (groups[0].0, groups[groups.len() - 1].0);
+        let t_min = groups.first().ok_or("No groups to draw")?.0;
+        let t_max = groups.last().ok_or("No groups to draw")?.0;
+        let plot_width = canvas
+            .width()
+            .saturating_sub((LABEL_AREA_SIZE + RIGHT_TICK_SPACE + 2 * MARGIN).unsigned_abs());
+        let span = t_max
+            .abs_diff(t_min)
+            .checked_div(interval)
+            .ok_or("Invalid interval")?;
+        if span >= plot_width {
+            return Err(t!("error.dense").into_owned().into());
+        }
 
         let root = CanvasBackend::with_canvas_object(canvas.clone())
             .ok_or("Failed to acquire canvas backend")?
@@ -289,14 +342,16 @@ impl Session {
         root.fill(&WHITE)?;
 
         let x_margin = (interval.as_seconds() * SPACING_RATE * 100.0).min(2.0);
-        let y_margin = (count_max as f32 * SPACING_RATE).max(1.0) as u32;
-        let x_spec = (t_min.as_seconds().max(x_margin) - x_margin)..(t_max.as_seconds() + x_margin);
-        let y_spec = 0u32..count_max as u32 + y_margin;
+        let y_margin = (count_max / 20).max(1);
+        let x_spec = (t_min.as_seconds().max(x_margin) - x_margin)
+            ..(t_max.as_seconds() + interval.as_seconds() + x_margin);
+        let y_spec = 0..count_max.saturating_add(y_margin);
         let mut chart = ChartBuilder::on(&root)
-            .caption(desc, (MONOSPACE, CAPTION_FONT_SIZE).into_font())
+            .caption(desc, caption_font(desc, canvas))
             .margin(MARGIN)
             .x_label_area_size(LABEL_AREA_SIZE)
             .y_label_area_size(LABEL_AREA_SIZE)
+            .margin_right(MARGIN + RIGHT_TICK_SPACE)
             .build_cartesian_2d(x_spec, y_spec)?;
 
         chart
@@ -308,18 +363,12 @@ impl Session {
             .x_label_formatter(&Seconds::to_readable_string)
             .draw()?;
 
-        let coords: Vec<(f32, u32)> = groups
-            .iter()
-            .map(|g| (g.0.as_seconds(), g.1 as u32))
-            .collect();
-
-        chart.draw_series(coords.iter().map(|(x, y)| {
-            let x0 = *x;
-            let x1 = x0 + interval.as_seconds();
-            let y0 = 0;
-            let y1 = *y;
-
-            Rectangle::new([(x0, y0), (x1, y1)], PLOT_COLOR.filled())
+        chart.draw_series(groups.iter().map(|&(start, count)| {
+            let x = start.as_seconds();
+            Rectangle::new(
+                [(x, 0), (x + interval.as_seconds(), count)],
+                PLOT_COLOR.filled(),
+            )
         }))?;
 
         root.present()?;
@@ -331,38 +380,11 @@ impl Session {
     pub fn draw_trending(
         &self,
         canvas: &HtmlCanvasElement,
-        trends: &[(usize, u32)],
+        trends: &[TrendPoint],
         desc: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let real_point_segments = |times: &[(usize, u32)]| -> Vec<(usize, usize)> {
-            let mut segments = Vec::new();
-            let mut start = None;
-
-            for (i, t) in times.iter().enumerate() {
-                if t.1 > 0 {
-                    if start.is_none() {
-                        start = Some(i);
-                    }
-                } else if let Some(s) = start.take() {
-                    segments.push((s, i));
-                }
-            }
-
-            if let Some(s) = start {
-                segments.push((s, times.len()));
-            }
-
-            segments
-        };
-
         let n = self.record_count();
-        let min = trends
-            .iter()
-            .map(|data| data.1)
-            .filter(|t| *t > 0)
-            .min()
-            .unwrap_or_default();
-        let max = trends.iter().map(|data| data.1).max().unwrap_or_default();
+        let (min, max) = bounds(trends.iter().filter_map(|p| p.1)).ok_or("No trend data")?;
         let (t_min, t_max) = (min.as_seconds(), max.as_seconds());
 
         let root = CanvasBackend::with_canvas_object(canvas.clone())
@@ -370,14 +392,15 @@ impl Session {
             .into_drawing_area();
         root.fill(&WHITE)?;
 
-        let margin = (t_max - t_min) * SPACING_RATE;
-        let x_spec = 1..n + 1;
+        let margin = ((t_max - t_min) * SPACING_RATE).max(0.5);
+        let x_spec = 0..n.saturating_add(1);
         let y_spec = (t_min - margin).max(0.0)..t_max + margin;
         let mut chart = ChartBuilder::on(&root)
-            .caption(desc, (MONOSPACE, CAPTION_FONT_SIZE).into_font())
+            .caption(desc, caption_font(desc, canvas))
             .margin(MARGIN)
             .x_label_area_size(LABEL_AREA_SIZE)
             .y_label_area_size(LABEL_AREA_SIZE)
+            .margin_right(MARGIN + RIGHT_TICK_SPACE)
             .build_cartesian_2d(x_spec, y_spec)?;
 
         chart
@@ -388,11 +411,24 @@ impl Session {
             .y_label_formatter(&Seconds::to_readable_string)
             .draw()?;
 
-        for (start, end) in real_point_segments(trends) {
-            chart.draw_series(LineSeries::new(
-                (start..end).map(|i| (trends[i].0, trends[i].1.as_seconds())),
-                PLOT_COLOR.stroke_width(STROKE_WIDTH),
-            ))?;
+        for segment in trends
+            .split(|point| point.1.is_none())
+            .filter(|segment| !segment.is_empty())
+        {
+            if let [(i, Some(time))] = segment {
+                chart.draw_series(std::iter::once(Circle::new(
+                    (*i, time.as_seconds()),
+                    7,
+                    PLOT_COLOR.filled(),
+                )))?;
+            } else {
+                chart.draw_series(LineSeries::new(
+                    segment
+                        .iter()
+                        .filter_map(|&(i, value)| value.map(|t| (i, t.as_seconds()))),
+                    PLOT_COLOR.stroke_width(STROKE_WIDTH),
+                ))?;
+            }
         }
 
         root.present()?;
@@ -402,11 +438,10 @@ impl Session {
 
     /// `Record`s with a comment.
     pub fn commented_records(&self) -> Vec<(usize, Rc<Record>)> {
-        self.records()
-            .iter()
-            .enumerate()
+        (1..)
+            .zip(self.records())
             .filter(|(_, record)| !record.comment().is_empty())
-            .map(|(i, record)| (i + 1, Rc::clone(record)))
+            .map(|(i, record)| (i, Rc::clone(record)))
             .collect()
     }
 }

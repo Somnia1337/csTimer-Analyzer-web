@@ -1,15 +1,14 @@
 use std::cell::RefCell;
+use std::fmt::Write;
 
 use instant::{Duration, Instant};
 use pulldown_cmark::{Options, Parser, html};
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
-extern crate console_error_panic_hook;
-
 use crate::analyze::{analyze_session, write_analysis_info, write_timings};
 use crate::options::AnalysisOption;
-use crate::parser::{parse_options, parse_sessions};
+use crate::parser::{parse_options_with_errors, parse_sessions_with_errors};
 use crate::session::Session;
 
 thread_local! {
@@ -20,6 +19,7 @@ thread_local! {
 /// every JS call to wasm functions.
 struct GlobalAnalysisState {
     options: Vec<AnalysisOption>,
+    info: String,
     dnfasok: bool,
     sessions: Vec<Session>,
     canvas: HtmlCanvasElement,
@@ -52,28 +52,43 @@ pub fn init_analysis(
 ) -> Result<(), JsValue> {
     console_error_panic_hook::set_once();
 
+    if STATE.with(|cell| cell.borrow().is_some()) {
+        return Err(JsValue::from_str("An analysis is already running"));
+    }
     rust_i18n::set_locale(locale);
 
-    let options_str = String::from_utf8(options_txt.to_vec())
+    let options_str = std::str::from_utf8(options_txt)
         .map_err(|e| JsValue::from_str(&format!("Failed to parse options: {}", e)))?;
-    let data_str = String::from_utf8(data_txt.to_vec())
+    let data_str = std::str::from_utf8(data_txt)
         .map_err(|e| JsValue::from_str(&format!("Failed to parse data: {}", e)))?;
 
     let parsing_timer = Instant::now();
 
-    let options = parse_options(&options_str);
-
-    let sessions = parse_sessions(&data_str);
-
+    let (mut options, option_errors) = parse_options_with_errors(options_str);
+    let (mut sessions, data_errors) = parse_sessions_with_errors(data_str);
     let parsing_time = parsing_timer.elapsed();
     let analysis_timer = Instant::now();
 
-    let dnfasok = options
-        .iter()
-        .any(|op| matches!(op, AnalysisOption::DnfAsOk));
-
+    // Build the header once, before separating flags from executable sections.
+    let mut header = Vec::new();
+    let empty = write_analysis_info(&mut header, &sessions, &options)
+        .map_err(|e| JsValue::from_str(&format!("Failed to write analysis info: {}", e)))?;
+    let mut info =
+        String::from_utf8(header).map_err(|e| JsValue::from_str(&format!("UTF-8 error: {}", e)))?;
+    for message in data_errors.into_iter().chain(option_errors) {
+        info.push_str("> ");
+        info.push_str(&message);
+        info.push_str("\n\n");
+    }
+    if empty {
+        let _ = write!(info, "\n**{}**", t!("error.aborted"));
+        sessions.clear();
+    }
+    let dnfasok = options.contains(&AnalysisOption::DnfAsOk);
+    options.retain(|op| !matches!(op, AnalysisOption::DnfAsOk));
     let state = GlobalAnalysisState {
         options,
+        info,
         dnfasok,
         sessions,
         canvas,
@@ -92,40 +107,20 @@ pub fn init_analysis(
 /// Provides information about the dataset and parsed options.
 #[wasm_bindgen]
 pub fn analysis_info() -> Result<JsValue, JsValue> {
-    let mut result = Err(JsValue::from_str("State not found"));
-
     STATE.with(|cell| {
-        let mut borrow = cell.borrow_mut();
-        if let Some(ref mut state) = *borrow {
-            let mut chunk = Vec::new();
+        cell.borrow()
+            .as_ref()
+            .map(|s| JsValue::from_str(&s.info))
+            .ok_or_else(|| JsValue::from_str("State not found"))
+    })
+}
 
-            match write_analysis_info(&mut chunk, &state.sessions, &state.options) {
-                Ok(empty) => match String::from_utf8(chunk) {
-                    Ok(mut markdown) => {
-                        if empty {
-                            markdown.push_str("\n**Analysis aborted.**");
-                        }
-                        result = Ok(JsValue::from_str(&markdown));
-                    }
-                    Err(e) => {
-                        result = Err(JsValue::from_str(&format!("UTF-8 error: {}", e)));
-                    }
-                },
-                Err(e) => {
-                    result = Err(JsValue::from_str(&format!(
-                        "Failed to parse sessions or options: {}",
-                        e
-                    )));
-                }
-            }
-
-            state
-                .options
-                .retain(|op| !matches!(op, AnalysisOption::DnfAsOk));
-        }
+/// Release a cancelled or failed analysis. Safe after successful completion too.
+#[wasm_bindgen]
+pub fn clear_analysis() {
+    STATE.with(|cell| {
+        cell.borrow_mut().take();
     });
-
-    result
 }
 
 /// Provides number of sessions to be analyzed.
@@ -142,12 +137,10 @@ pub fn analyze_nth_session(n: usize) -> Result<JsValue, JsValue> {
     STATE.with(|cell| {
         let mut borrow = cell.borrow_mut();
         if let Some(ref mut state) = *borrow {
-            if n >= state.sessions.len() {
+            let Some(session) = state.sessions.get(n) else {
                 result = Err(JsValue::from_str("Invalid session index"));
                 return;
-            }
-
-            let session = &state.sessions[n];
+            };
             let mut chunk = Vec::new();
 
             match analyze_session(

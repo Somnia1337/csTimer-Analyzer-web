@@ -1,3 +1,5 @@
+use num_traits::ToPrimitive;
+
 /// Milliseconds in u32.
 pub type Milliseconds = u32;
 
@@ -48,7 +50,7 @@ impl HumanReadable for Milliseconds {
 
 impl HumanReadable for Seconds {
     fn to_readable_string(&self) -> String {
-        let millis = (*self * SEC as Self) as Milliseconds;
+        let millis = (*self * 1000.0).round().to_u32().unwrap_or_default();
 
         millis.to_readable_string()
     }
@@ -62,6 +64,6 @@ pub trait AsSeconds {
 
 impl AsSeconds for Milliseconds {
     fn as_seconds(&self) -> Seconds {
-        *self as f32 / SEC as f32
+        self.to_f32().unwrap_or_default() / 1000.0
     }
 }

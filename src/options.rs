@@ -63,6 +63,7 @@ impl TryFrom<&str> for StatsType {
             return match scale.cmp(&1) {
                 Ordering::Less => Err(ParseStatsTypeError::ScaleIsZero),
                 Ordering::Equal => Ok(Self::Single),
+                Ordering::Greater if scale == 2 => Err(ParseStatsTypeError::EmptyAverage),
                 Ordering::Greater => Ok(Self::Average(scale)),
             };
         }
@@ -92,6 +93,7 @@ pub enum ParseStatsTypeError {
 
     /// Stats scale is 0.
     ScaleIsZero,
+    EmptyAverage,
 }
 
 impl From<ParseIntError> for ParseStatsTypeError {
@@ -105,6 +107,7 @@ impl fmt::Display for ParseStatsTypeError {
         let literal = match self {
             Self::InvalidFormat => String::from("invalid stats format"),
             Self::InvalidScale(err) => format!("failed to parse int: {}", err),
+            Self::EmptyAverage => t!("error.ao2").into_owned(),
             Self::ScaleIsZero => String::from("scale must be greater than 0"),
         };
 
@@ -195,22 +198,23 @@ impl TryFrom<&str> for TargetRange {
             };
         }
 
-        let dates: Vec<&str> = input.split(',').map(str::trim).collect();
-
-        let start = NaiveDate::parse_from_str(dates[0], "%Y-%m-%d")?;
-        if dates.len() == 1 {
-            Ok(Self::DateRange(start, None))
-        } else if dates.len() == 2 {
-            let end = NaiveDate::parse_from_str(dates[1], "%Y-%m-%d")?;
-
-            if start > end {
-                Err(ParseTargetRangeError::InvalidDateRange)
-            } else {
-                Ok(Self::DateRange(start, Some(end)))
-            }
-        } else {
-            Err(ParseTargetRangeError::InvalidDateCount)
+        let mut dates = input.split(',').map(str::trim);
+        let first = dates
+            .next()
+            .filter(|s| !s.is_empty())
+            .ok_or(ParseTargetRangeError::InvalidFormat)?;
+        let start = NaiveDate::parse_from_str(first, "%Y-%m-%d")?;
+        let end = dates
+            .next()
+            .map(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d"))
+            .transpose()?;
+        if dates.next().is_some() {
+            return Err(ParseTargetRangeError::InvalidDateCount);
         }
+        if end.is_some_and(|date| date < start) {
+            return Err(ParseTargetRangeError::InvalidDateRange);
+        }
+        Ok(Self::DateRange(start, end))
     }
 }
 
@@ -289,16 +293,15 @@ impl TryFrom<&str> for AnalysisOption {
         if let Some(inner) = value.strip_prefix("group(")
             && let Some(inner) = inner.strip_suffix(")")
         {
-            let splits: Vec<&str> = inner.split(',').collect();
-            let stats = StatsType::try_from(splits[0])?;
-            let interval = match splits[1].trim().parse() {
-                Ok(int) => int,
-                Err(e) => {
-                    return Err(ParseAnalysisOptionError::InvalidStats(
-                        ParseStatsTypeError::from(e),
-                    ));
-                }
-            };
+            let (stats, millis) = inner
+                .split_once(',')
+                .filter(|(_, rest)| !rest.contains(','))
+                .ok_or(ParseAnalysisOptionError::GroupArguments)?;
+            let stats = StatsType::try_from(stats)?;
+            let interval = millis
+                .trim()
+                .parse()
+                .map_err(|_| ParseAnalysisOptionError::InvalidInterval)?;
             return Ok(Self::Group(stats, interval));
         }
 
@@ -341,6 +344,9 @@ pub enum ParseAnalysisOptionError {
     /// Unknown format.
     InvalidFormat,
 
+    GroupArguments,
+    InvalidInterval,
+
     /// Parsing stats type failed.
     InvalidStats(ParseStatsTypeError),
 
@@ -358,6 +364,8 @@ impl fmt::Display for ParseAnalysisOptionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidFormat => write!(f, "invalid format"),
+            Self::GroupArguments => f.write_str(&t!("error.group-arguments")),
+            Self::InvalidInterval => f.write_str(&t!("error.invalid-interval")),
             Self::InvalidStats(e) => write!(f, "invalid stats param: {}", e),
             Self::InvalidTarget(e) => write!(f, "invalid target param: {}", e),
         }

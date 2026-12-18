@@ -1,68 +1,66 @@
 import init, {
-  init_analysis,
   analysis_info,
-  get_session_count,
   analyze_nth_session,
+  clear_analysis,
+  get_session_count,
   get_timings,
+  init_analysis,
+  render_markdown,
 } from "../pkg/cstimer_analyzer_web.js";
-import { sanitizeInput } from "./ui-manager.js";
 import { CONFIG } from "./constants.js";
-import { scrollInto } from "./scripts.js";
-import { locale, renderMarkdown } from "./index.js";
+import { AppError } from "./error-handler.js";
+import { locale } from "./locale.js";
 
 let canvas;
 
 function getCanvas() {
   if (!canvas) {
     canvas = document.createElement("canvas");
-    canvas.style.display = "none";
     canvas.width = CONFIG.CANVAS.WIDTH;
     canvas.height = CONFIG.CANVAS.HEIGHT;
-    document.body.appendChild(canvas);
   }
   return canvas;
 }
 
-export async function analyze(optionsText, file) {
-  await init();
-
-  const encoder = new TextEncoder();
-  const optionsData = encoder.encode(sanitizeInput(optionsText));
-  const fileData = await file.arrayBuffer();
-
-  await init_analysis(
-    new Uint8Array(optionsData),
-    new Uint8Array(fileData),
-    getCanvas(),
-    locale
-  );
-
-  const chunks = [];
-  const markdownContent = document.getElementById("markdown-content");
-
-  const infoChunk = await analysis_info();
-  chunks.push(infoChunk);
-  await renderMarkdown(infoChunk);
-
-  if (infoChunk.includes("Analysis aborted")) {
-    scrollInto(markdownContent);
-    return;
+export async function loadModule() {
+  try {
+    await init();
+  } catch (error) {
+    throw new AppError("loadError", error);
   }
+}
 
-  const sessionCount = get_session_count();
+async function initialize(file, options) {
+  let data;
+  try {
+    data = new Uint8Array(await file.arrayBuffer());
+  } catch (error) {
+    throw new AppError("readError", error);
+  }
+  init_analysis(new TextEncoder().encode(options), data, getCanvas(), locale);
+}
 
-  for (let i = 0; i < sessionCount; i++) {
-    const sessionChunk = analyze_nth_session(i);
-    chunks.push(sessionChunk);
-    await renderMarkdown(sessionChunk);
-    await new Promise((r) => requestAnimationFrame(r));
+export async function analyze(options, file, append) {
+  if (!options.trim()) throw new AppError("emptyOptions");
+  await loadModule();
+  await initialize(file, options);
+  try {
+    const count = get_session_count();
+    append(render_markdown(analysis_info()), count === 0);
+    if (!count) return false;
 
-    if (i == 0) {
-      scrollInto(markdownContent);
+    // Yield by time budget, including in background tabs without animation frames.
+    let deadline = performance.now() + 12;
+    for (let i = 0; i < count; i++) {
+      append(render_markdown(analyze_nth_session(i)));
+      if (performance.now() >= deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        deadline = performance.now() + 12;
+      }
     }
+    append(render_markdown(get_timings()));
+    return true;
+  } finally {
+    clear_analysis();
   }
-
-  const timingsChunk = get_timings();
-  chunks.push(timingsChunk);
-  await renderMarkdown(timingsChunk);
 }

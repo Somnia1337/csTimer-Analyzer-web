@@ -2,29 +2,17 @@
 <html lang="zh-CN">
     <head>
         <meta charset="UTF-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title i18n="title">csTimer 分析师</title>
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="color-scheme" content="dark light">
+        <title>csTimer 分析师</title>
         <link rel="stylesheet" href="./css/style.css">
-        <link
-            rel="stylesheet"
-            href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css"
-        >
-        <link rel="icon" href="./assets/favicon.ico" type="image/x-icon">
+        <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml">
     </head>
     <body>
-        <div class="container">
-            <div class="header">
-                <div class="header-icon">
-                    <i class="fas fa-cube"></i>
-                </div>
-                <h2 i18n="title">csTimer 分析师</h2>
-                <div class="version-bar">
-                    <code class="version-history"
-                        ><span i18n="versions"></span>:
-                        <strong>0.15.0</strong> &larr; 0.14.0 &larr;
-                        <span
-                            class="older-versions"
-                            title="0.13.1, 0.13.0,
+        <main
+            id="main"
+            data-version="0.15.0"
+            data-history="0.14.0, 0.13.1, 0.13.0,
 0.12.0,
 0.11.0,
 0.10.2, 0.10.1, 0.10.0,
@@ -37,202 +25,17 @@
 0.3.3, 0.3.2, 0.3.1, 0.3.0,
 0.2.1, 0.2.0,
 0.1.2, 0.1.1, 0.1.0"
-                            i18n="earlier-versions"
-                        ></span></code
-                    >
-                </div>
-                <div class="header-actions">
-                    <a
-                        href="https://www.cstimer.net/"
-                        target="_blank"
-                        class="cstimer-link"
-                        aria-label="Open csTimer website"
-                    >
-                        <img src="./assets/cstimer.ico" alt="csTimer" class="cstimer-icon">
-                    </a>
-                    <button
-                        type="button"
-                        id="readme-button"
-                        class="header-button"
-                        aria-label="Show information"
-                    >
-                        <svg viewBox="0 0 24 24" aria-hidden="true">
-                            <circle cx="12" cy="12" r="9" />
-                            <path d="M12 11v6m0-10v.3" />
-                        </svg>
-                    </button>
-                    <button
-                        type="button"
-                        id="feedback-button"
-                        class="header-button"
-                        aria-label="Show feedback"
-                    >
-                        <svg viewBox="0 0 24 24" aria-hidden="true">
-                            <path d="m3 10 18-7-7 18-3-8-8-3Zm8 3L21 3" />
-                        </svg>
-                    </button>
-                    <button
-                        type="button"
-                        id="changelog-button"
-                        class="header-button"
-                        aria-label="Show changelog"
-                    >
-                        <svg viewBox="0 0 24 24" aria-hidden="true">
-                            <path d="M3 4v6h6M3 10a9 9 0 1 1 2 8m7-11v6l4 2" />
-                        </svg>
-                    </button>
-                    <button
-                        type="button"
-                        id="locale-button"
-                        class="header-button"
-                        aria-label="Change locale"
-                    >
-                        <svg viewBox="0 0 24 24" aria-hidden="true">
-                            <path
-                                d="M2 6h12M8 3v3m3 0q-1 7-8 11M5 9q2 4 6 6m0 6 5-12 5 12m-8-4h6"
-                            />
-                        </svg>
-                    </button>
-                    <button
-                        type="button"
-                        id="github-button"
-                        class="header-button"
-                        aria-label="Open GitHub repository"
-                    >
-                        <svg viewBox="0 0 24 24" aria-hidden="true">
-                            <path
-                                d="M8 21v-2c-3 1-4-1-5-2m13 4v-3c0-1-.3-1.5-1-2 4-.5 6-2 6-6 0-1.5-.5-3-2-4 .3-1 .3-2 0-3-1 0-3 .6-4 1.4a12 12 0 0 0-6 0C8 3.6 6 3 5 3c-.3 1-.3 2 0 3-1.5 1-2 2.5-2 4 0 4 2 5.5 6 6-.7.5-1 1-1 2v3"
-                            />
-                        </svg>
-                    </button>
-                </div>
-            </div>
-
-            <div class="error-message" id="error-message" role="alert">
-                <i class="fas fa-exclamation-circle"></i>
-                <span id="error-text"></span>
-            </div>
-
-            <div class="input-group">
-                <div class="options-container">
-                    <div class="option-header">
-                        <label class="option-label" for="options">
-                            <i class="fas fa-cog"></i>
-                            <span i18n="analysis-options">分析选项</span>
-                        </label>
-                        <button
-                            type="button"
-                            id="reset-options"
-                            class="example-button"
-                            i18n="default-options"
-                        ></button>
-                    </div>
-                    <textarea id="options" rows="25" i18n="textarea-placeholder"></textarea>
-                </div>
-
-                <div class="right-panel">
-                    <div class="file-input-container">
-                        <div class="option-header">
-                            <label class="option-label" for="file2">
-                                <i class="fas fa-file-import"></i>
-                                <span i18n="cstimer-data">csTimer 数据</span>
-                            </label>
-                            <button type="button" id="use-example" class="example-button">
-                                <span i18n="example-file"></span>
-                            </button>
-                        </div>
-                        <div class="file-input">
-                            <input
-                                type="file"
-                                id="file2"
-                                accept=".txt"
-                                aria-label="Select csTimer data file"
-                            >
-                            <div class="file-input-ui">
-                                <div class="file-icon">
-                                    <i class="fas fa-file-upload"></i>
-                                </div>
-                                <div class="file-label" id="file2-label">
-                                    <span i18n="no-upload"></span>
-                                </div>
-                            </div>
-                        </div>
-                        <iframe
-                            data-tally-src="https://tally.so/embed/3y7ypg?alignLeft=1&hideTitle=1&transparentBackground=1&dynamicHeight=1"
-                            loading="lazy"
-                            width="100%"
-                            height="514"
-                            frameborder="0"
-                            marginheight="0"
-                            marginwidth="0"
-                            title="Feedback"
-                        ></iframe>
-                    </div>
-                </div>
-            </div>
-
-            <div id="markdown-content" style="font-size: large;">
-                <strong><span i18n="waiting-for-file"></span></strong>
-            </div>
-        </div>
-
-        <div id="toc-navigator" class="toc-navigator" hidden>
-            <div class="toc-header">
-                <button
-                    type="button"
-                    id="toggle-toc"
-                    aria-controls="toc-list"
-                    class="toggle-toc"
-                    aria-label="Toggle navigator"
-                >
-                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 4 8 8-8 8" /></svg>
-                </button>
-                <span id="navigator-header" i18n="outline"></span>
-                <button
-                    type="button"
-                    class="back-to-top"
-                    id="back-to-top"
-                    hidden
-                    aria-label="Back to top"
-                >
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M12 21V3m-8 8 8-8 8 8" />
-                    </svg>
-                </button>
-            </div>
-            <div class="toc-content">
-                <ul id="toc-list"></ul>
-            </div>
-        </div>
-
-        <script type="module" src="js/index.js"></script>
+        >
+            <noscript>请启用 JavaScript。Please enable JavaScript.</noscript>
+        </main>
+        <input id="file2" type="file" accept=".txt" hidden>
+        <dialog id="modal" aria-labelledby="dialogTitle"></dialog>
+        <div id="toast" role="status" hidden></div>
+        <script type="module" src="./js/index.js"></script>
         <script
             data-goatcounter="https://somnia1337.goatcounter.com/count"
             async
             src="//gc.zgo.at/count.js"
         ></script>
-        <script>
-            const tallyUrl = "https://tally.so/widgets/embed.js";
-            const loadTally = () => {
-                if (typeof Tally !== "undefined") {
-                    Tally.loadEmbeds();
-                    return;
-                }
-                for (const frame of document.querySelectorAll(
-                    "iframe[data-tally-src]:not([src])",
-                )) {
-                    frame.src = frame.dataset.tallySrc;
-                }
-            };
-            if (typeof Tally !== "undefined") {
-                loadTally();
-            } else if (!document.querySelector(`script[src="${tallyUrl}"]`)) {
-                const script = document.createElement("script");
-                script.src = tallyUrl;
-                script.onload = loadTally;
-                script.onerror = loadTally;
-                document.body.appendChild(script);
-            }
-        </script>
     </body>
 </html>

@@ -33,7 +33,7 @@ recent-record-count = "此范围内有 `%{record_count}` 条记录。"
 [option]
 info = "解析到 `%{option_count}` 个分析选项（忽略了失败项，移除了重复项）。"
 single = "单次"
-now = "现在"
+latest = "最新"
 summary = "概览"
 dnfasok = "将 DNF 视作 OK（只对 mean 和 average 生效）"
 pbs = "PB 历史（**%{s_type}**）"

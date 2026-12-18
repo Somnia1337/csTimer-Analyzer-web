@@ -129,10 +129,12 @@ impl fmt::Display for ParseTargetRangeError {
         match self {
             Self::InvalidFormat => write!(f, "invalid target range format"),
             Self::InvalidNumber => write!(f, "expected a number greater than 0"),
-            Self::InvalidPercentage => write!(f, "percentage must be in range 1 to 99"),
+            Self::InvalidPercentage => write!(f, "percentage must be in range 1 to 100"),
             Self::InvalidDateCount => write!(f, "expected 1 date or 2 dates"),
             Self::InvalidDateFormat(e) => write!(f, "invalid date format: {}", e),
-            Self::InvalidDateRange => write!(f, "the start date must be earlier than the end date"),
+            Self::InvalidDateRange => {
+                write!(f, "the start date must not be later than the end date")
+            }
         }
     }
 }
@@ -148,7 +150,7 @@ pub enum TargetRange {
     /// Count of solves, must be > 0.
     SolvesCount(usize),
 
-    /// Percentage in [1, 99].
+    /// Percentage in [1, 100].
     Percentage(u8),
 
     /// Start from specific date.
@@ -165,7 +167,7 @@ impl fmt::Display for TargetRange {
                 "{} ~ {}",
                 start.format("%Y-%m-%d"),
                 end.as_ref().map_or_else(
-                    || t!("option.now").to_string(),
+                    || t!("option.latest").to_string(),
                     |end| end.format("%Y-%m-%d").to_string()
                 ),
             ),
@@ -183,7 +185,7 @@ impl TryFrom<&str> for TargetRange {
             let pct = stripped
                 .parse::<u8>()
                 .map_err(|_| ParseTargetRangeError::InvalidNumber)?;
-            return if (1..=99).contains(&pct) {
+            return if (1..=100).contains(&pct) {
                 Ok(Self::Percentage(pct))
             } else {
                 Err(ParseTargetRangeError::InvalidPercentage)

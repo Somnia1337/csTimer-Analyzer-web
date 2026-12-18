@@ -1,12 +1,7 @@
 export const CONFIG = {
   STORAGE: {
-    OPTIONS_KEY: "analysisOptionsv0.14.0",
     LOCALE_KEY: "locale",
-    TOC_KEY: "tocCollapsed",
-  },
-  CANVAS: {
-    WIDTH: 1920,
-    HEIGHT: 1080,
+    THEME_KEY: "theme",
   },
   FILE: {
     MAX_SIZE_MB: 256,

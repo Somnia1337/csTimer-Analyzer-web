@@ -2,51 +2,16 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 
 use chrono::NaiveDate;
-use plotters::prelude::*;
-use plotters_canvas::CanvasBackend;
-use wasm_bindgen::JsCast;
-use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 use crate::options::StatsType;
 use crate::record::{Record, SolveState};
 use crate::session::{GroupTime, Session};
-use crate::time::{AsSeconds, HumanReadable, Milliseconds, Seconds};
+use crate::time::Milliseconds;
 
 /// The one-based solve number and its result. A zero time is still a result.
 pub type TrendPoint = (usize, Option<Milliseconds>);
 
 const TRIM_DIVISOR: usize = 20; // Trim 5% from each end.
-
-const MARGIN: i32 = 20;
-const SPACING_RATE: f32 = 0.05;
-const STROKE_WIDTH: u32 = 4;
-
-const AXIS_DESC_FONT_SIZE: i32 = 40;
-const CAPTION_FONT_SIZE: i32 = 48;
-const LABEL_AREA_SIZE: i32 = 160;
-const RIGHT_TICK_SPACE: i32 = 100;
-const LABEL_FONT_SIZE: i32 = 32;
-
-const MONOSPACE: &str = "JetBrains Mono, Consolas, Courier New, monospace";
-const PLOT_COLOR: RGBColor = RGBColor(91, 169, 253);
-
-// Measure on the canvas because DOM text can wrap at the viewport width.
-fn caption_font(text: &str, canvas: &HtmlCanvasElement) -> FontDesc<'static> {
-    let font = (MONOSPACE, CAPTION_FONT_SIZE).into_font();
-    let available = f64::from(canvas.width()) - f64::from(2 * MARGIN + RIGHT_TICK_SPACE);
-    if let Ok(Some(context)) = canvas.get_context("2d")
-        && let Ok(ctx) = context.dyn_into::<CanvasRenderingContext2d>()
-    {
-        ctx.set_font(&format!("{}px {}", CAPTION_FONT_SIZE, MONOSPACE));
-        if let Ok(metrics) = ctx.measure_text(text)
-            && metrics.width() > available
-            && available > 0.0
-        {
-            return font.resize(f64::from(CAPTION_FONT_SIZE) * available / metrics.width());
-        }
-    }
-    font
-}
 
 /// Round to the nearest millisecond, with half milliseconds rounded up.
 fn round_mean(times: impl ExactSizeIterator<Item = Milliseconds>) -> Option<Milliseconds> {
@@ -311,129 +276,6 @@ impl Session {
                 (number, result)
             })
             .collect()
-    }
-
-    /// Draws an image on canvas, visualizes grouping results.
-    pub fn draw_grouping(
-        &self,
-        canvas: &HtmlCanvasElement,
-        groups: &[GroupTime],
-        interval: Milliseconds,
-        desc: &str,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let count_max = groups.iter().map(|g| g.1).max().unwrap_or_default();
-
-        let t_min = groups.first().ok_or("No groups to draw")?.0;
-        let t_max = groups.last().ok_or("No groups to draw")?.0;
-        let plot_width = canvas
-            .width()
-            .saturating_sub((LABEL_AREA_SIZE + RIGHT_TICK_SPACE + 2 * MARGIN).unsigned_abs());
-        let span = t_max
-            .abs_diff(t_min)
-            .checked_div(interval)
-            .ok_or("Invalid interval")?;
-        if span >= plot_width {
-            return Err(t!("error.dense").into_owned().into());
-        }
-
-        let root = CanvasBackend::with_canvas_object(canvas.clone())
-            .ok_or("Failed to acquire canvas backend")?
-            .into_drawing_area();
-        root.fill(&WHITE)?;
-
-        let x_margin = (interval.as_seconds() * SPACING_RATE * 100.0).min(2.0);
-        let y_margin = (count_max / 20).max(1);
-        let x_spec = (t_min.as_seconds().max(x_margin) - x_margin)
-            ..(t_max.as_seconds() + interval.as_seconds() + x_margin);
-        let y_spec = 0..count_max.saturating_add(y_margin);
-        let mut chart = ChartBuilder::on(&root)
-            .caption(desc, caption_font(desc, canvas))
-            .margin(MARGIN)
-            .x_label_area_size(LABEL_AREA_SIZE)
-            .y_label_area_size(LABEL_AREA_SIZE)
-            .margin_right(MARGIN + RIGHT_TICK_SPACE)
-            .build_cartesian_2d(x_spec, y_spec)?;
-
-        chart
-            .configure_mesh()
-            .label_style((MONOSPACE, LABEL_FONT_SIZE).into_font())
-            .axis_desc_style((MONOSPACE, AXIS_DESC_FONT_SIZE).into_font())
-            .x_desc(t!("chart.group-x-desc"))
-            .y_desc(t!("chart.group-y-desc"))
-            .x_label_formatter(&Seconds::to_readable_string)
-            .draw()?;
-
-        chart.draw_series(groups.iter().map(|&(start, count)| {
-            let x = start.as_seconds();
-            Rectangle::new(
-                [(x, 0), (x + interval.as_seconds(), count)],
-                PLOT_COLOR.filled(),
-            )
-        }))?;
-
-        root.present()?;
-
-        Ok(())
-    }
-
-    /// Draws an image on canvas, visualizes trending results.
-    pub fn draw_trending(
-        &self,
-        canvas: &HtmlCanvasElement,
-        trends: &[TrendPoint],
-        desc: &str,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let n = self.record_count();
-        let (min, max) = bounds(trends.iter().filter_map(|p| p.1)).ok_or("No trend data")?;
-        let (t_min, t_max) = (min.as_seconds(), max.as_seconds());
-
-        let root = CanvasBackend::with_canvas_object(canvas.clone())
-            .ok_or("Failed to acquire canvas backend")?
-            .into_drawing_area();
-        root.fill(&WHITE)?;
-
-        let margin = ((t_max - t_min) * SPACING_RATE).max(0.5);
-        let x_spec = 0..n.saturating_add(1);
-        let y_spec = (t_min - margin).max(0.0)..t_max + margin;
-        let mut chart = ChartBuilder::on(&root)
-            .caption(desc, caption_font(desc, canvas))
-            .margin(MARGIN)
-            .x_label_area_size(LABEL_AREA_SIZE)
-            .y_label_area_size(LABEL_AREA_SIZE)
-            .margin_right(MARGIN + RIGHT_TICK_SPACE)
-            .build_cartesian_2d(x_spec, y_spec)?;
-
-        chart
-            .configure_mesh()
-            .label_style((MONOSPACE, LABEL_FONT_SIZE).into_font())
-            .axis_desc_style((MONOSPACE, AXIS_DESC_FONT_SIZE).into_font())
-            .x_desc(t!("chart.trend-x-desc"))
-            .y_label_formatter(&Seconds::to_readable_string)
-            .draw()?;
-
-        for segment in trends
-            .split(|point| point.1.is_none())
-            .filter(|segment| !segment.is_empty())
-        {
-            if let [(i, Some(time))] = segment {
-                chart.draw_series(std::iter::once(Circle::new(
-                    (*i, time.as_seconds()),
-                    7,
-                    PLOT_COLOR.filled(),
-                )))?;
-            } else {
-                chart.draw_series(LineSeries::new(
-                    segment
-                        .iter()
-                        .filter_map(|&(i, value)| value.map(|t| (i, t.as_seconds()))),
-                    PLOT_COLOR.stroke_width(STROKE_WIDTH),
-                ))?;
-            }
-        }
-
-        root.present()?;
-
-        Ok(())
     }
 
     /// `Record`s with a comment.

@@ -54,7 +54,7 @@ function copyContent(source, target) {
       const src = node.getAttribute("src") || "";
       if (
         !/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/.test(src) &&
-        !/^assets\/csTimer-Analyzer(?:-ZH)?\.png$/.test(src)
+        !/^assets\/(?:report|csTimer-Analyzer)(?:-ZH)?\.png$/.test(src)
       ) {
         continue;
       }

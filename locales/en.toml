@@ -33,7 +33,7 @@ recent-record-count = "`%{record_count}` record%{record_count_plural} within thi
 [option]
 info = "Parsed `%{option_count}` option%{option_count_plural} (failures ignored and duplicates removed)."
 single = "single"
-now = "now"
+latest = "Latest"
 summary = "Summary"
 dnfasok = "Treat DNF records as OK (only for mean & average)"
 pbs = "PBs(**%{s_type}**)"

@@ -137,6 +137,17 @@ fn average_trims_dnfs_before_the_slowest_valid_solve() {
 }
 
 #[test]
+fn recent_percentage_includes_all_solves_at_one_hundred() {
+    assert_eq!(
+        TargetRange::try_from("100%").ok(),
+        Some(TargetRange::Percentage(100))
+    );
+    for invalid in ["0%", "101%", "0.5%"] {
+        assert!(TargetRange::try_from(invalid).is_err());
+    }
+}
+
+#[test]
 fn recent_count_and_tick_labels_round_correctly() {
     for (n, expected) in [(50, 15), (51, 16)] {
         let data = session(vec![solve(SolveState::Ok, 1_004); n]);

@@ -17,6 +17,8 @@ pub mod parser;
 
 pub mod record;
 
+mod report;
+
 pub mod session;
 
 pub mod stats;

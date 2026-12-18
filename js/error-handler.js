@@ -7,7 +7,9 @@ export class AppError extends Error {
 }
 
 export function clearError() {
-  document.getElementById("error-message").classList.remove("active");
+  document.getElementById("error-message").textContent = "";
+  const warning = document.getElementById("modalError");
+  if (warning) warning.textContent = "";
 }
 
 export function handleError(error) {
@@ -15,6 +17,6 @@ export function handleError(error) {
   const reason = error instanceof Error ? error.message : String(error);
   const code =
     error instanceof AppError ? reason : /utf-8/i.test(reason) ? "encodingError" : "analysisError";
-  document.getElementById("error-text").textContent = dictionary[code];
-  document.getElementById("error-message").classList.add("active");
+  const target = document.getElementById("modal").open ? "modalError" : "error-message";
+  document.getElementById(target).textContent = dictionary[code] ?? reason;
 }

@@ -2,16 +2,6 @@
 /* eslint-disable */
 
 /**
- * Provides information about the dataset and parsed options.
- */
-export function analysis_info(): any;
-
-/**
- * Provides the analysis for the session specified by JS.
- */
-export function analyze_nth_session(n: number): any;
-
-/**
  * Release a cancelled or failed analysis. Safe after successful completion too.
  */
 export function clear_analysis(): void;
@@ -22,14 +12,9 @@ export function clear_analysis(): void;
 export function get_session_count(): number;
 
 /**
- * Provides debug information about analysis timings.
- */
-export function get_timings(): any;
-
-/**
  * Initializes the analysis, parses options and sessions.
  */
-export function init_analysis(options_txt: Uint8Array | number[], data_txt: Uint8Array | number[], canvas: HTMLCanvasElement, locale: string): void;
+export function init_analysis(options_txt: string, data_txt: Uint8Array | number[], locale: string): void;
 
 /**
  * Converts the markdown content to HTML, a
@@ -37,22 +22,29 @@ export function init_analysis(options_txt: Uint8Array | number[], data_txt: Uint
  */
 export function render_markdown(input: string): any;
 
+/**
+ * Structured metadata for the interactive report, including parser diagnostics.
+ */
+export function report_info(): string;
+
+/**
+ * Serialize one session at a time so the browser can yield between sessions.
+ */
+export function report_session(n: number): string;
+
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
-    readonly analysis_info: () => [number, number, number];
-    readonly analyze_nth_session: (a: number) => [number, number, number];
     readonly clear_analysis: () => void;
     readonly get_session_count: () => number;
-    readonly get_timings: () => [number, number, number];
-    readonly init_analysis: (a: number, b: number, c: number, d: number, e: any, f: number, g: number) => [number, number];
+    readonly init_analysis: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly render_markdown: (a: number, b: number) => any;
+    readonly report_info: () => [number, number, number, number];
+    readonly report_session: (a: number) => [number, number, number, number];
+    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
-    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
-    readonly __wbindgen_exn_store: (a: number) => void;
-    readonly __externref_table_alloc: () => number;
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __externref_table_dealloc: (a: number) => void;
     readonly __wbindgen_start: () => void;

@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.16.0] - 2026-12-19
+
+### Changed
+
+- Add and remove statistics directly in Trends, Distribution and PB history. Choose a window size or bin width with a slider or a preset. Remove the text editor for analysis options.
+- Show single solves, ao12 and ao100 in Trends by default. Use single solves and ao5 for PB history.
+- Add and remove ranges in Recent by solve count, percentage (1–100%) or date. Choose “Latest” to include new solves on subsequent imports.
+- Open the example on the first visit. Search for a session by name or number and switch between trends, distributions, PB history, recent solves and comments.
+- Hover, tap or use the arrow keys to read values on a chart. Import the original file again to replace a saved report containing static images.
+- Return chart data from Rust and draw the charts in the browser. Remove Plotters and its canvas backend.
+- Update the wasm API. Call `init_analysis(options, data, locale)` without a canvas, read JSON with `report_info()` and `report_session(index)`, then call `clear_analysis()`. These replace `analysis_info()`, `analyze_nth_session()` and `get_timings()`.
+
 ## [0.15.0] - 2026-12-18
 
 ### Added

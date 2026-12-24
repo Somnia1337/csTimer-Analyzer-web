@@ -61,6 +61,6 @@ After changing `example.txt` or the default statistics, run `just example` to re
 
 ### Tests
 
-- Run `cargo test` to test the analyzer.
-- Run `just build` to rebuild the wasm package, then `node --test tests/test_wasm.mjs tests/test_state.mjs` to test the package, report state and chart logic.
-- With Playwright and Chromium installed, run `node --test tests/test_web.cjs` to test the web app.
+- Run `just check-core` to check Rust formatting, Clippy, the analyzer, Wasm, report state and example files. After changing Rust code or the default statistics, run `just build` first to update the Wasm package and example.
+- With Playwright and Chromium installed, run `just check` to include browser tests. Set `CHROMIUM_PATH` to use a local Chromium-compatible browser executable.
+- Run `node --test tests/test_web.cjs` for browser tests alone. They load the app from local files and cover both languages, desktop and touch controls, chart rendering and report recovery. No server is required.

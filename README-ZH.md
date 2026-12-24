@@ -61,6 +61,6 @@
 
 ### 测试
 
-- 运行 `cargo test` 测试分析器。
-- 运行 `just build` 重新构建 wasm 包，再运行 `node --test tests/test_wasm.mjs tests/test_state.mjs` 测试该包、报告状态和绘图逻辑。
-- 安装 Playwright 和 Chromium 后，运行 `node --test tests/test_web.cjs` 测试网页版。
+- 运行 `just check-core` 检查 Rust 格式、Clippy、分析器、Wasm、报告状态和示例资源。修改 Rust 代码或默认口径后，先运行 `just build` 更新 Wasm 包和示例。
+- 安装 Playwright 和 Chromium 后，运行 `just check` 执行上述检查及浏览器测试。可通过环境变量 `CHROMIUM_PATH` 指定本机 Chromium 兼容浏览器的可执行文件。
+- 单独运行浏览器测试可用 `node --test tests/test_web.cjs`。测试从本地读取页面及资源，覆盖中英文界面、桌面与触屏操作、图表绘制和报告恢复，无需启动服务器。

@@ -3,6 +3,7 @@ import test from "node:test";
 import { points } from "../js/charts.js";
 import {
   mergeDelta,
+  moveRange,
   normalizeSnapshot,
   restoreSeries,
   retained,
@@ -282,4 +283,54 @@ test("quartile lines split painted bars in proportion to cumulative counts", asy
       [2, 0.5],
     ],
   );
+});
+
+test("reordering across hidden ranges preserves each session's summaries and undo", () => {
+  const data = fixture();
+  const group = data.groups[0];
+  group.rank = 1;
+  data.groups.push({ ...group, id: 8, rank: 2 });
+  data.config.recent = [
+    { key: "10%" },
+    { key: "5", scope: { rank: 2, name: "x" } },
+    { key: "5", scope: { rank: 1, name: "x" } },
+    { key: "200" },
+  ];
+  for (const g of data.groups) {
+    g.sections = [
+      ...g.sections,
+      ...visible(data.config.recent, g).map(({ key }) => ({
+        uid: `recent:${key}`,
+        kind: "recent",
+        key,
+        summary: { count: 1, best: g.id * 1000 + Number.parseInt(key, 10) },
+      })),
+    ];
+  }
+  const original = structuredClone(data);
+  const ordered = moveRange(data, group, 2, 0);
+  const keys = (report) =>
+    report.groups.map((g) =>
+      g.sections.filter((s) => s.kind === "recent").map((s) => [s.key, s.summary.best]),
+    );
+  assert.deepEqual(keys(ordered), [
+    [
+      ["200", 4200],
+      ["10%", 4010],
+      ["5", 4005],
+    ],
+    [
+      ["200", 8200],
+      ["10%", 8010],
+      ["5", 8005],
+    ],
+  ]);
+  const local = moveRange(ordered, ordered.groups[0], 2, 0);
+  assert.deepEqual(keys(local)[1], keys(ordered)[1]);
+  assert.deepEqual(keys(local)[0][0], ["5", 4005]);
+  const { data: removed, undo } = withoutSeries(local, "recent", 0, "recent:5", local.groups[0]);
+  assert.equal(keys(removed)[0].length, 2);
+  assert.deepEqual(restoreSeries(removed, undo), local);
+  assert.deepEqual(data, original);
+  assert.throws(() => moveRange(data, group, 0, 3));
 });

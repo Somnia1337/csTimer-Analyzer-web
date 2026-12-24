@@ -9,6 +9,7 @@ import {
   initSync,
   render_markdown,
   report_delta,
+  report_extra,
   report_info,
   report_session,
   window_scrambles,
@@ -419,6 +420,39 @@ test("older distribution-only reports recover quartiles offline with both DNF po
         delete s.quartiles;
         assert.deepEqual(legacyQuartiles(group, s, dnf), expected);
       }
+    } finally {
+      clear_analysis();
+    }
+  }
+});
+
+test("per-session extra calculations use the active DNF rule without changing the base report", () => {
+  const data = {
+    session1: [
+      [[0, 10000], "", "", 1],
+      [[-1, 20000], "", "", 2],
+      [[2000, 7000], "", "", 3],
+    ],
+    session2: pair,
+  };
+  for (const dnf of [false, true]) {
+    init_analysis(dnf ? "dnfasok\nsummary" : "summary", Buffer.from(JSON.stringify(data)), "en");
+    try {
+      const before = [report_info(), report_session(0), report_session(1)];
+      const local = JSON.parse(report_extra(0, "trend(mo3)\ngroup(single,500)\nrecent(2)"));
+      const [trend, hist, recent] = local.sections;
+      assert.deepEqual(trend.values, [null, null, dnf ? 13000 : null]);
+      assert.deepEqual(hist.bins, [
+        [9000, 1],
+        [10000, 1],
+      ]);
+      assert.equal(recent.summary.mean, dnf ? 14500 : 9000);
+      assert.equal(recent.summary.plus, 1);
+      assert.equal(recent.summary.dnf, 1);
+      assert.equal(local.id, 1);
+      assert.equal(local.count, 3);
+      assert.throws(() => report_extra(2, "trend(single)"), /Invalid session index/);
+      assert.deepEqual([report_info(), report_session(0), report_session(1)], before);
     } finally {
       clear_analysis();
     }

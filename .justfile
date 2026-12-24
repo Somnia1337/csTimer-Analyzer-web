@@ -13,3 +13,14 @@ example:
 test:
   open http://127.0.0.1:8080/index.html
   miniserve .
+
+# Check the tracked package and example without rewriting deployment files.
+check-core:
+  cargo fmt --check
+  cargo clippy --locked --all-targets -- -D warnings
+  cargo test --locked
+  node --test tests/test_wasm.mjs tests/test_state.mjs
+  node tools/example.mjs --check
+
+check: check-core
+  node --test tests/test_web.cjs

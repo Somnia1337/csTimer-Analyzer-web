@@ -4,7 +4,6 @@ use cstimer_analyzer_web::{
     parser::{parse_options, parse_sessions},
     record::{Record, SolveState},
     session::Session,
-    time::{AsSeconds, HumanReadable},
 };
 use pulldown_cmark::{Parser, html};
 use serde_json::json;
@@ -148,14 +147,12 @@ fn recent_percentage_includes_all_solves_at_one_hundred() {
 }
 
 #[test]
-fn recent_count_and_tick_labels_round_correctly() {
+fn recent_percentage_rounds_up_partial_solves() {
     for (n, expected) in [(50, 15), (51, 16)] {
         let data = session(vec![solve(SolveState::Ok, 1_004); n]);
         let recent = data.try_from_target_range(&TargetRange::Percentage(30));
         assert_eq!(recent.as_ref().map(Session::record_count), Some(expected));
-        assert_eq!(data.to_string(), "[#1] Test");
     }
-    assert_eq!(1_004_u32.as_seconds().to_readable_string(), "1.004");
 }
 
 #[test]

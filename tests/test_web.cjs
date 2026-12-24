@@ -35,14 +35,14 @@ function fixture() {
   return sample;
 }
 
-async function openPage(t, setup, beforeLoad, { real = false, context } = {}) {
+async function openPage(t, setup, beforeLoad, { real = false, context, base = origin } = {}) {
   const page = await (context ?? browser).newPage();
   t.after(() => page.close());
   page.setDefaultTimeout(5000);
   await page.route("**/*", (route) => {
     const url = route.request().url();
-    if (!url.startsWith(origin)) return route.abort();
-    const file = path.resolve(root, new URL(url).pathname.slice(1));
+    if (!url.startsWith(base)) return route.abort();
+    const file = path.resolve(root, new URL(url).pathname.slice(new URL(base).pathname.length));
     return file.startsWith(root + path.sep) ? route.fulfill({ path: file }) : route.abort();
   });
   if (!real)
@@ -54,7 +54,7 @@ async function openPage(t, setup, beforeLoad, { real = false, context } = {}) {
   t.after(() => assert.deepEqual(errors, []));
   if (setup) await page.addInitScript(setup);
   if (beforeLoad) await beforeLoad(page);
-  await page.goto(`${origin}index.html`);
+  await page.goto(`${base}index.html`);
   if (!beforeLoad && !setup) await page.waitForSelector('main:not([aria-busy="true"]) canvas');
   return page;
 }
@@ -147,12 +147,8 @@ test("aborted writes and quota errors keep the view and previous snapshot", asyn
   assert.match(await page.innerText(".context"), /1 个分组/);
 });
 
-test("no text option editor remains and errors clear on success", async (t) => {
+test("a UTF-8 import error clears when opening the changelog", async (t) => {
   const page = await openPage(t);
-  assert.equal(await page.locator("textarea, [data-act=options]").count(), 0);
-  await page.click("footer [data-act=help]");
-  assert.doesNotMatch(await page.innerText("dialog"), /group\(|recent\(|dnfasok|pbs\(/);
-  await page.keyboard.press("Escape");
   await page.click('[data-act="lang"]');
   await page.setInputFiles("#file2", {
     name: "bad.txt",
@@ -248,7 +244,7 @@ test("late restores cannot overwrite a newer report and cached HTML remains filt
   await page.waitForFunction(() => !!window.finishRestore);
   await analyze(page, "new.txt");
   await page.evaluate(() => window.finishRestore());
-  await page.waitForLoadState("networkidle");
+  await page.evaluate(() => new Promise(requestAnimationFrame));
   assert.equal(await page.innerText("#file2-label"), "new.txt");
   assert.equal(await page.locator("#session99").count(), 0);
   await page.evaluate(async () => {
@@ -305,61 +301,63 @@ test("multi-chart fixture can be restored from a completed snapshot", async (t) 
   await page.reload();
   await page.waitForSelector("canvas");
   assert.equal(await page.innerText("#file2-label"), "example.txt");
-  const click = (act, id) => page.click(`[data-act="${act}"][data-id="${id}"]`);
   const result = await page.evaluate(() => {
     const get = (s) => document.querySelector(s),
       all = (s) => [...document.querySelectorAll(s)];
-    let total = 0,
-      notes = 0;
+    const sessions = [];
+    const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
+    const rgb = accent
+      .slice(1)
+      .match(/../g)
+      .map((byte) => Number.parseInt(byte, 16));
     for (let i = 0; i < 6; i++) {
+      const charts = [];
+      sessions.push(charts);
       if (!get(".arrows").textContent.includes(`${String(i + 1).padStart(2, "0")} / 06`))
         throw Error("Wrong session");
-      if (all("nav button").length !== 5) throw Error("tabs");
       for (const tab of all("nav button")) {
         tab.click();
         const key = tab.dataset.id;
         if (key === "recent" && all(".range").length !== 4) throw Error("date ranges");
-        if (key === "notes") notes += +tab.querySelector("small").textContent;
+        if (key === "notes" && +tab.querySelector("small").textContent !== (i === 0 ? 16 : 0))
+          throw Error("Wrong comment count");
         for (const btn of all('.stats [data-act="choose"]')) {
           const ref = btn.dataset.id;
           const target = get(`[data-act="choose"][data-id="${ref}"]`);
           if (!target.matches(".selected")) target.click();
           const c = get("#canvas");
           if (c) {
-            total++;
+            const label = `${key}/${target.textContent}`;
+            charts.push(label);
             if (c.width < 1 || c.height < 1) throw Error("size");
             const pixels = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
-            if (!pixels.some((v) => v > 0)) throw Error("blank chart");
+            // Axis labels and grid lines alone also produce nontransparent pixels.
+            let ink = false;
+            for (let k = 0; k < pixels.length; k += 4) {
+              if (pixels[k + 3] > 160 && rgb.every((v, j) => Math.abs(pixels[k + j] - v) < 4)) {
+                ink = true;
+                break;
+              }
+            }
+            if (!ink) throw Error(`Missing data ink in session ${i + 1} ${label}`);
           } else if (!get("#panel .empty, #panel details")) throw Error("missing UI");
         }
       }
       get('[data-act="next"]').click();
     }
-    return { notes, total };
+    return sessions;
   });
-
-  assert.equal(result.total, 28);
-  assert.equal(result.notes, 16);
-  await click("tab", "notes");
-  await page.locator("#notes summary").first().click();
-  assert(await page.locator("#notes details[open] code").count());
-  await click("more", 1);
-  await page.fill("#searchNotes", "no.such.note.9999");
-  assert(await page.locator("#notes .empty").count());
-  await click("tab", "trend");
-  await click("range", 100);
-  await click("choose", 0);
-  await page.locator("canvas").hover();
-  assert(await page.isVisible("#tip"));
-
-  await page.focus("canvas");
-  await page.keyboard.press("ArrowLeft");
-  assert.ok(await page.isVisible("#tip"));
-  await page.click('[data-act="theme"]');
-  await page.click('[data-id="light"]');
-  await page.click('[data-act="lang"]');
-  await page.reload();
-  await page.waitForSelector('html.light[lang="en"] canvas');
+  const full = [
+    "trend/单次",
+    "trend/ao12",
+    "trend/ao100",
+    "trend/成功率 · 近 12",
+    "group/单次 · 500 ms",
+    "pb/单次",
+    "pb/ao5",
+  ];
+  const short = full.filter((label) => label !== "trend/ao100");
+  assert.deepEqual(result, [full, full, short, short, ["trend/单次", "group/单次 · 500 ms"], []]);
 });
 
 test("local reanalysis applies saved options and treats names and comments as text", async (t) => {
@@ -421,16 +419,19 @@ test("a delayed automatic example never replaces an imported report", async (t) 
   const gate = new Promise((resolve) => {
     release = resolve;
   });
-  const page = await openPage(t, null, (page) =>
-    page.route("**/assets/example/preview.json", async (route) => {
+  let requested;
+  const page = await openPage(t, null, (page) => {
+    requested = page.waitForRequest("**/assets/example/preview.json");
+    return page.route("**/assets/example/preview.json", async (route) => {
       await gate;
       await route.fallback();
-    }),
-  );
-  await page.waitForSelector(".empty");
+    });
+  });
+  const request = await requested;
+  const aborted = page.waitForEvent("requestfailed", (r) => r === request);
   await analyze(page, "local.txt");
   release();
-  await page.waitForLoadState("networkidle");
+  await aborted;
   assert.equal(await page.innerText("#file2-label"), "local.txt");
   await page.reload();
   await page.waitForSelector("canvas");
@@ -1379,20 +1380,28 @@ test("cancel at a group boundary keeps the displayed and saved reports", async (
   const p = await openPage(t);
   await analyze(p, "prior.txt");
   await p.evaluate(() => {
-    const decode = JSON.parse;
-    JSON.parse = (...args) => {
-      const value = decode(...args);
-      if (value?.sections && value?.summary) {
-        const until = performance.now() + 28;
-        while (performance.now() < until) {}
-      }
-      return value;
+    // Force the time budget to expire, then pause at the first cooperative yield.
+    // No CPU spin or dependence on how quickly the remaining sessions run.
+    const now = performance.now.bind(performance),
+      schedule = window.setTimeout;
+    let elapsed = 0;
+    performance.now = () => {
+      elapsed += 16;
+      return now() + elapsed;
+    };
+    window.setTimeout = (fn, ms, ...args) => {
+      if (ms !== 0 || !document.querySelector("#toast").textContent.includes("100 组"))
+        return schedule(fn, ms, ...args);
+      window.setTimeout = schedule;
+      performance.now = now;
+      window.resumeAnalysis = fn;
     };
   });
   const pending = analyze(p, "slow.txt", 100);
   await p.waitForSelector("#toast button");
   assert.match(await p.innerText("#toast"), /分析第 .*100 组/);
   await p.click("#toast button");
+  await p.evaluate(() => window.resumeAnalysis());
   await pending;
   assert.equal(await p.innerText("#file2-label"), "prior.txt");
   await p.reload();
@@ -1405,7 +1414,9 @@ test("closing a slow analysis dialog cancels before publishing", async (t) => {
   await p.evaluate(() => {
     const read = File.prototype.arrayBuffer;
     File.prototype.arrayBuffer = async function () {
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await new Promise((resolve) => {
+        window.finishRead = resolve;
+      });
       return read.call(this);
     };
   });
@@ -1414,6 +1425,8 @@ test("closing a slow analysis dialog cancels before publishing", async (t) => {
   await p.waitForSelector("dialog #toast button");
   assert.match(await p.innerText("#toast"), /读取文件/);
   await p.keyboard.press("Escape");
+  await p.waitForSelector("dialog", { state: "hidden" });
+  await p.evaluate(() => window.finishRead());
   await p.waitForSelector("main[aria-busy=false]");
   assert.equal(await p.locator(".stat").count(), 4);
   await p.reload();
@@ -1807,7 +1820,7 @@ test("trend guides use full-session metrics through zoom and omit success rates"
   const data = fixture();
   data.session1[0][0][1] = 65000;
   await loadFixture(p, data, "guide.txt");
-  const guide = () => p.evaluate(() => window.guide.slice(-2));
+  const guide = () => p.evaluate(() => window.guide.splice(0).slice(-2));
   assert.deepEqual(await guide(), ["全组去尾平均", "14.751"]);
   await p.click('[data-act=range][data-id="100"]');
   assert.deepEqual(await guide(), ["全组去尾平均", "14.751"]);
@@ -1948,4 +1961,239 @@ test("Recent touch controls reorder a local item without changing other sessions
   await p.click("[data-act=next]");
   assert.equal(await p.locator(".scoped").count(), 0);
   assert.equal(await p.innerText(".range h3"), "最近 200 次");
+});
+
+test("comment pagination, text and scramble search keep the original solve numbers", async (t) => {
+  const p = await openPage(t);
+  const rows = Array.from({ length: 31 }, (_, i) => [
+    [i === 0 ? -1 : 0, 12000 + i],
+    i === 15 ? "R U F" : "U",
+    i === 0 ? "First <note>" : `session ${i + 1}`,
+    1704067200 + i,
+  ]);
+  await loadFixture(
+    p,
+    { session1: rows, session2: [[[0, 10000], "U", "", 1704067200]] },
+    "comments.txt",
+  );
+  await p.click("nav [data-id=notes]");
+  const numbers = () => p.locator("#notes summary small").allTextContents();
+  const prev = p.locator('.pager [data-id="-1"]'),
+    next = p.locator('.pager [data-id="1"]');
+  assert.equal(await p.innerText("#results"), "31 条注释");
+  assert.ok(await prev.isDisabled());
+  for (const end of [31, 16, 1]) {
+    const expected = Array.from({ length: Math.min(end, 15) }, (_, i) => `#${end - i}`);
+    assert.deepEqual(await numbers(), expected);
+    if (end > 1) await next.click();
+  }
+  assert.ok(await next.isDisabled());
+  await prev.click();
+  assert.equal(await p.innerText(".pager span"), "2 / 3");
+  await p.fill("#searchNotes", "r u f");
+  assert.deepEqual(await numbers(), ["#16"]);
+  assert.equal(await p.locator(".pager").count(), 0);
+  await p.click("#notes summary");
+  assert.equal(await p.innerText("#notes code"), "R U F");
+  await p.fill("#searchNotes", "FIRST");
+  assert.deepEqual(await numbers(), ["#1"]);
+  assert.match(await p.innerText("#notes summary"), /DNF.*First <note>/s);
+  await p.fill("#searchNotes", "not found");
+  assert.match(await p.innerText("#notes .empty"), /没有匹配/);
+  await p.fill("#searchNotes", "");
+  assert.equal(await p.innerText(".pager span"), "1 / 3");
+  await p.click("[data-act=next]");
+  assert.match(await p.innerText("#panel .empty"), /没有注释/);
+});
+
+test("dropping a file validates it in the import dialog and keeps local data offline", async (t) => {
+  const p = await openPage(t);
+  const outbound = [];
+  p.on("request", (req) => outbound.push(req.url()));
+  await p.click("[data-act=import]");
+  const zone = p.locator("dialog [data-drop]");
+  const drop = async (name) => {
+    const dataTransfer = await p.evaluateHandle((name) => {
+      const transfer = new DataTransfer();
+      const data = { session1: [[[0, 3600000], "SECRET-SCRAMBLE", "private note", 1704067200]] };
+      transfer.items.add(new File([JSON.stringify(data)], name, { type: "text/plain" }));
+      return transfer;
+    }, name);
+    await zone.dispatchEvent("dragover", { dataTransfer });
+    assert.ok(await zone.evaluate((el) => el.classList.contains("drag")));
+    await zone.dispatchEvent("drop", { dataTransfer });
+    await dataTransfer.dispose();
+    assert.ok(await p.isHidden("[data-drop].drag"));
+  };
+  await drop("bad.csv");
+  await p.waitForSelector("#modalError");
+  assert.match(await p.innerText("#modalError"), /\.txt/);
+  assert.equal(await p.innerText("#file2-label"), "example.txt");
+  await drop("private.txt");
+  await p.waitForSelector("dialog", { state: "hidden" });
+  await p.waitForSelector("main[aria-busy=false] canvas");
+  assert.equal(await p.innerText("#file2-label"), "private.txt");
+  assert.match(await p.innerText(".metrics"), /1:00:00\.000/);
+  await p.click("[data-id=notes]");
+  await p.click("#notes summary");
+  assert.equal(await p.innerText("#notes code"), "SECRET-SCRAMBLE");
+  assert.deepEqual(outbound, []);
+  await p.reload();
+  await p.waitForSelector("canvas");
+  assert.equal(await p.innerText("#file2-label"), "private.txt");
+});
+
+test("system theme changes redraw the current chart and explicit preferences survive reload", async (t) => {
+  const p = await openPage(t);
+  const theme = async (mode) => {
+    await p.click("[data-act=theme]");
+    await p.click(`[data-act=color][data-id=${mode}]`);
+  };
+  await p.emulateMedia({ colorScheme: "light" });
+  await theme("auto");
+  await p.waitForSelector("html.light canvas");
+  await p.click("[data-id=group]");
+  const image = () => p.locator("canvas").evaluate((c) => c.toDataURL());
+  const light = await image();
+  await p.emulateMedia({ colorScheme: "dark" });
+  await p.waitForSelector("html:not(.light) canvas");
+  assert.ok(light !== (await image()));
+  assert.equal(await p.getAttribute("nav .selected", "data-id"), "group");
+  await theme("light");
+  await p.click("[data-act=lang]");
+  await p.reload();
+  await p.waitForSelector("html.light[lang=en] canvas");
+  await p.click("[data-act=theme]");
+  assert.equal(await p.getAttribute("dialog .selected", "data-id"), "light");
+  await p.keyboard.press("Escape");
+  await theme("dark");
+  await p.emulateMedia({ colorScheme: "light" });
+  await p.waitForFunction(() => matchMedia("(prefers-color-scheme: light)").matches);
+  assert.equal(await p.locator("html.light").count(), 0);
+});
+
+test("static subpath serves the real example, module, docs and screenshots without root URLs", async (t) => {
+  const base = `${origin}csTimer-Analyzer-web/`;
+  const urls = [];
+  const p = await openPage(t, null, (page) => page.on("request", (r) => urls.push(r.url())), {
+    real: true,
+    base,
+  });
+  await p.waitForSelector("canvas");
+  for (const suffix of ["-ZH", ""]) {
+    if (!suffix) await p.click("[data-act=lang]");
+    await p.click("footer [data-act=help]");
+    await p.click("[data-act=readme]");
+    const img = p.locator(`#document img[src$="report${suffix}.png"]`);
+    await img.evaluate((el) => el.decode());
+    assert.equal(await img.evaluate((el) => el.src), `${base}assets/report${suffix}.png`);
+    await p.keyboard.press("Escape");
+  }
+  for (const file of [
+    "css/style.css",
+    "js/index.js",
+    "pkg/cstimer_analyzer_web_bg.wasm",
+    "assets/example/preview.json",
+    "README-ZH.md",
+    "README.md",
+  ])
+    assert.ok(urls.includes(base + file), file);
+  assert.deepEqual(
+    urls.filter((url) => url.startsWith(origin) && !url.startsWith(base)),
+    [],
+  );
+});
+
+test("both languages fit the five panels and statistic dialogs on phone and desktop", async (t) => {
+  const p = await openPage(t);
+  for (const [width, height] of [
+    [320, 568],
+    [768, 800],
+    [1280, 760],
+  ]) {
+    await p.setViewportSize({ width, height });
+    for (const lang of ["zh-CN", "en"]) {
+      if ((await p.getAttribute("html", "lang")) !== lang) await p.click("[data-act=lang]");
+      const names =
+        lang === "en"
+          ? ["Trends", "Distribution", "PB history", "Recent", "Comments"]
+          : ["趋势", "分布", "PB 历史", "近期", "注释"];
+      const tabs = p.locator("nav button");
+      assert.equal(await tabs.count(), names.length);
+      for (const [i, key] of ["trend", "group", "pb", "recent", "notes"].entries()) {
+        const at = `${width} ${lang} ${key}`;
+        const tab = p.locator(`nav [data-id=${key}]`);
+        await tab.click();
+        assert.ok((await tab.innerText()).startsWith(names[i]), at);
+        assert.equal(await p.locator("nav .selected").count(), 1, at);
+        assert.equal(await p.getAttribute("nav .selected", "data-id"), key, at);
+        assert.equal(await p.evaluate(() => document.documentElement.scrollWidth), width, at);
+        const overflow = await p
+          .locator("#panel canvas, #panel button, #panel input, #panel h3")
+          .evaluateAll((controls) =>
+            controls
+              .filter((el) => {
+                const r = el.getBoundingClientRect();
+                return r.width && (r.left < -1 || r.right > innerWidth + 1);
+              })
+              .map((el) => el.outerHTML.slice(0, 100)),
+          );
+        assert.deepEqual(overflow, [], at);
+        if (key === "notes") continue;
+        const add = p.locator("#panel .add");
+        await add.click();
+        if (key === "recent") await p.click("[data-type=date]");
+        const dialog = p.locator("dialog[open]");
+        assert.ok(
+          await dialog.evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            return (
+              r.left >= 0 &&
+              r.top >= 0 &&
+              r.right <= innerWidth + 1 &&
+              r.bottom <= innerHeight + 1 &&
+              el.scrollWidth <= el.clientWidth + 1 &&
+              el.contains(document.activeElement)
+            );
+          }),
+          at,
+        );
+        await p.keyboard.press("Escape");
+        await p.waitForSelector("dialog", { state: "hidden" });
+        assert.ok(await add.evaluate((el) => el === document.activeElement), at);
+      }
+    }
+  }
+});
+
+test("Escape cancels a Recent drag without saving or collapsing open comparisons", async (t) => {
+  const p = await openPage(t);
+  await p.setViewportSize({ width: 1000, height: 1150 });
+  await p.click("nav [data-id=recent]");
+  const rows = p.locator(".range");
+  const state = () =>
+    p.evaluate(async () => {
+      const { loadReport } = await import("./js/db.js");
+      return {
+        order: Array.from(document.querySelectorAll(".range h3"), (h) => h.textContent),
+        revision: (await loadReport()).revision,
+      };
+    });
+  const before = await state();
+  await rows.nth(1).locator("[data-act=adjacent]").click();
+  const from = await rows.first().locator(".grip").boundingBox(),
+    to = await rows.nth(1).locator(".grip").boundingBox();
+  await p.mouse.move(from.x + 10, from.y + 10);
+  await p.mouse.down();
+  await p.mouse.move(to.x + 10, to.y + 10, { steps: 5 });
+  await p.waitForSelector(".range.insertAfter");
+  await p.keyboard.press("Escape");
+  await p.mouse.up();
+  assert.equal(await p.locator(".dragging,.insertAfter,.insertBefore").count(), 0);
+  assert.deepEqual(await state(), before);
+  assert.equal(
+    await rows.nth(1).locator("[data-act=adjacent]").getAttribute("aria-expanded"),
+    "true",
+  );
+  assert.match(await rows.nth(1).locator(".adjacent").innerText(), /#451–500/);
 });

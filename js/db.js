@@ -60,10 +60,13 @@ function transaction(mode, operation) {
         if (expired) return;
         tx = db.transaction(STORE_NAME, mode);
         tx.onabort = tx.onerror = () => fail(tx.error || new Error("Cache transaction aborted"));
-        const request = operation(tx.objectStore(STORE_NAME));
+        let result;
+        operation(tx.objectStore(STORE_NAME), (value) => {
+          result = value;
+        });
         tx.oncomplete = () => {
           clearTimeout(timer);
-          resolve(request.result);
+          resolve(result);
         };
       } catch (error) {
         fail(error);
@@ -74,10 +77,36 @@ function transaction(mode, operation) {
   });
 }
 
-export function saveReport(snapshot) {
-  return transaction("readwrite", (store) => store.put(snapshot, KEY));
+// Zero denotes an empty database. Existing unversioned reports start at one.
+export function revisionOf(saved) {
+  return saved?.revision ?? (saved == null ? 0 : 1);
+}
+
+// Imports may replace the current report. Edits and automatic loads must still
+// be based on the version observed by this tab. Compare and put in one transaction.
+export function saveReport(snapshot, expected) {
+  return transaction("readwrite", (store, done) => {
+    const read = store.get(KEY);
+    read.onsuccess = () => {
+      const current = revisionOf(read.result);
+      if (expected !== undefined && expected !== current) {
+        done(null);
+        return;
+      }
+      try {
+        const revision = current + 1;
+        store.put(snapshot.format === 2 ? { ...snapshot, revision } : snapshot, KEY);
+        done(revision);
+      } catch {
+        store.transaction.abort();
+      }
+    };
+  });
 }
 
 export function loadReport() {
-  return transaction("readonly", (store) => store.get(KEY));
+  return transaction("readonly", (store, done) => {
+    const read = store.get(KEY);
+    read.onsuccess = () => done(read.result);
+  });
 }

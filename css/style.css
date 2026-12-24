@@ -10,6 +10,7 @@
   --panel: #2e2f2f;
   --active: #423a29;
   --accent: #ffca60;
+  --guide: #88c9c3;
   --on: #221e17;
   --shade: #151615;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
@@ -23,6 +24,7 @@
   --line: #e6dfd3;
   --panel: #f1ede4;
   --accent: #a34516;
+  --guide: #216d69;
   --active: #f7e7d8;
   --on: white;
   --shade: white;
@@ -150,9 +152,7 @@ a svg {
 :where(button:focus:not(:focus-visible)) {
   outline: none;
 }
-[hidden] {
-  display: none;
-}
+
 footer .row {
   gap: 21px;
 }
@@ -388,6 +388,15 @@ summary svg {
   color: var(--muted);
   margin-top: 15px;
 }
+.empty + button {
+  display: block;
+  margin: -36px auto 36px;
+  color: var(--accent);
+}
+.states button {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .states b {
   font: 14px var(--mono);
   color: var(--text);
@@ -398,9 +407,6 @@ summary svg {
   margin-left: 6px;
   color: var(--muted);
 }
-.states .spacer {
-  margin: 0;
-}
 nav {
   margin-top: 44px;
   gap: 32px;
@@ -408,6 +414,13 @@ nav {
   color: var(--muted);
   overflow: auto;
   scrollbar-width: none;
+  mask-image: linear-gradient(
+    to right,
+    var(--start, black),
+    black 16px,
+    black calc(100% - 16px),
+    var(--end, black)
+  );
 }
 .toolbar {
   padding: 22px 0 14px;
@@ -528,6 +541,10 @@ summary time {
   text-align: right;
   color: var(--muted);
   font-size: 13px;
+}
+.desc code[data-solve] {
+  display: block;
+  overflow-wrap: anywhere;
 }
 .desc {
   padding: 4px 12px 20px;
@@ -682,6 +699,76 @@ input {
   padding: 18px 0;
   border-bottom: 1px solid var(--line);
 }
+.rangeTitle {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: 4px;
+}
+.rangeLabel {
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+.range.scoped h3 {
+  text-decoration: underline dotted var(--accent);
+  text-underline-offset: 5px;
+}
+.rangeTitle small,
+.rangeActions,
+.grip {
+  color: var(--muted);
+}
+.rangeActions .textbtn {
+  font-size: 14px;
+  padding: 6px 9px;
+  white-space: nowrap;
+}
+.rangeActions [aria-expanded="true"] {
+  color: var(--accent);
+}
+.rangeActions :where([aria-expanded="true"]) svg {
+  transform: rotate(180deg);
+}
+.grip {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.grip svg {
+  stroke-width: 3;
+}
+.range.dragging {
+  background: var(--panel);
+  user-select: none;
+}
+.dragging .grip {
+  cursor: grabbing;
+  color: var(--accent);
+}
+.insertBefore {
+  box-shadow: inset 0 2px var(--accent);
+}
+.insertAfter {
+  box-shadow: inset 0 -2px var(--accent);
+}
+@media (hover: hover) and (pointer: fine) {
+  .range:not(:hover, :focus-within, :has([aria-expanded="true"])) :is(.rangeActions, .grip) {
+    opacity: 0;
+  }
+}
+@media (max-width: 650px) {
+  .rangeLabel {
+    grid-column: 1 / -1;
+  }
+  .rangeActions {
+    grid-column: 1 / 3;
+    gap: 0;
+  }
+  .rangeActions .textbtn {
+    font-size: 13px;
+    padding: 6px;
+  }
+}
 .range .metrics {
   margin: 14px 0;
   gap: 10px;
@@ -705,7 +792,11 @@ input {
   max-width: 290px;
   font-size: 14px;
 }
-#toast {
+#toast:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: max-content;
   max-width: 90%;
   position: fixed;
   bottom: 28px;
@@ -839,9 +930,6 @@ details[open] summary svg {
   .states i {
     font-size: 11px;
     margin-left: 3px;
-  }
-  .states .spacer {
-    display: none;
   }
   nav {
     gap: 22px;
@@ -1081,9 +1169,6 @@ details[open] summary svg {
 .welcome .drop svg {
   margin-bottom: 18px;
 }
-.welcome .sides {
-  flex-wrap: wrap;
-}
 
 .warning:empty {
   display: none;
@@ -1298,11 +1383,12 @@ main[aria-busy="true"] :where(button) {
 .dateFields label:has(:disabled) {
   opacity: 0.48;
 }
-.slider output {
+.slider [data-edit],
+.exact {
   color: var(--accent);
   font-size: 16px;
 }
-.slider input {
+.slider input[type="range"] {
   display: block;
   width: 100%;
   height: 28px;
@@ -1315,14 +1401,14 @@ main[aria-busy="true"] :where(button) {
   appearance: none;
   cursor: pointer;
 }
-.slider input::-webkit-slider-thumb {
+.slider input[type="range"]::-webkit-slider-thumb {
   appearance: none;
   width: 16px;
   height: 16px;
   background: var(--accent);
   border-radius: 50%;
 }
-.slider input::-moz-range-thumb {
+.slider input[type="range"]::-moz-range-thumb {
   width: 16px;
   height: 16px;
   background: var(--accent);
@@ -1392,4 +1478,128 @@ main[aria-busy="true"] :where(button) {
   .confirm {
     margin-top: 16px;
   }
+}
+
+.exact {
+  width: 7em;
+  max-width: 30vw;
+  padding: 4px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.slider [data-edit] {
+  border-bottom: 1px dashed currentColor;
+}
+
+.sr {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+#cursor {
+  justify-content: center;
+  margin-top: 6px;
+}
+#cursor button {
+  min-width: 36px;
+  min-height: 36px;
+}
+#cursor input {
+  text-align: center;
+}
+
+#toast button {
+  text-decoration: underline;
+  flex-shrink: 0;
+}
+.undo {
+  margin-top: 14px;
+  font-size: 14px;
+  color: var(--muted);
+  flex-wrap: wrap;
+}
+[hidden],
+#cursor[hidden],
+#cursor [hidden],
+.slider[hidden] {
+  display: none;
+}
+.adjacent {
+  margin-top: 12px;
+  overflow-x: auto;
+  font-size: 14px;
+}
+.adjacent table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.adjacent :is(th, td) {
+  padding: 9px 4px;
+  border-bottom: 1px solid var(--line);
+  font-weight: 400;
+}
+.adjacent th:where(:first-child) {
+  text-align: left;
+}
+.adjacent th,
+.solve span {
+  color: var(--muted);
+}
+.adjacent td:nth-child(3),
+.solve > b:only-of-type {
+  color: var(--accent);
+}
+.solve {
+  display: grid;
+  grid-template-columns: 1fr 2fr 1.5fr;
+  gap: 6px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+  font: 14px var(--mono);
+}
+.solve code {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
+.windowActions {
+  margin-top: 16px;
+  flex-wrap: wrap;
+}
+.list details[data-pb] > .textbtn {
+  margin: 0 12px 12px;
+}
+@media (max-width: 520px) {
+  .adjacent {
+    font-size: 12px;
+  }
+  .adjacent :is(th, td) {
+    padding: 6px 2px;
+  }
+}
+
+.stat .selected svg {
+  width: 13px;
+  height: 13px;
+}
+.stat.scoped [data-act="choose"] {
+  border-bottom: 2px dotted var(--accent);
+}
+.scope {
+  flex-wrap: wrap;
+}
+.scope .toggle:has(:disabled) {
+  color: var(--muted);
+  cursor: default;
+}
+.deleteStat {
+  margin-top: 20px;
+  color: var(--muted);
+}
+.deleteStat:hover {
+  color: var(--accent);
 }

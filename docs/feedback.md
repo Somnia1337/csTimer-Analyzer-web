@@ -35,6 +35,8 @@ All user feedbacks, interpretation and completion status will be documented in t
 - ✅ `#4` Add: a floating navigator to jump between sessions.
 - ✅ `#5` Add: a back-to-top button.
 
+The report layout changed in 0.16.0. Click the session name to search or switch sessions. Switching sessions returns to the top of the report. The floating navigator and separate back-to-top button are no longer shown.
+
 > `2025-05-11` 折线图能不能做成半对数图，也就是横轴是练习量的对数
 
 - ❌ `#6` Change: use a logarithmic scale for the x-axis on trending charts.

@@ -1,4 +1,4 @@
-import { dictionary } from "./locale.js";
+import { dictionary, t } from "./locale.js";
 
 export class AppError extends Error {
   constructor(code, cause) {
@@ -18,5 +18,13 @@ export function handleError(error) {
   const code =
     error instanceof AppError ? reason : /utf-8/i.test(reason) ? "encodingError" : "analysisError";
   const target = document.getElementById("modal").open ? "modalError" : "error-message";
-  document.getElementById(target).textContent = dictionary[code] ?? reason;
+  const message = document.getElementById(target);
+  message.textContent = dictionary[code] ?? reason;
+  if (code === "conflict") {
+    const reload = document.createElement("button");
+    reload.className = "textbtn";
+    reload.textContent = t("载入最新报告", "Load latest report");
+    reload.onclick = () => location.reload();
+    message.append(reload);
+  }
 }

@@ -1,6 +1,17 @@
 import { plot } from "./charts.js";
-import { dictionary, t } from "./locale.js";
+import { modal } from "./dialogs.js";
+import { revealScramble } from "./example.js";
+import { diagnostic, dictionary, t } from "./locale.js";
 import { seriesControls, seriesName } from "./series.js";
+import {
+  restoreSeries,
+  selectedIndex,
+  sessionIndex,
+  uid,
+  visible,
+  withoutSeries,
+} from "./state.js";
+import { adjacent, day, legacyQuartiles, pbWindow, singles, success } from "./stats.js";
 import { $, btn, fmt, icon, num, optionsRow, pad, safe, short } from "./ui-manager.js";
 
 export let report,
@@ -8,43 +19,77 @@ export let report,
   groupIndex = 0;
 let loading = true,
   legacy,
+  undo,
   section = "trend",
   query = "",
   page = 0,
   range = 0,
   choice = {},
   drawChart;
+const expanded = new Set();
 const currentGroup = () => report.groups[groupIndex],
+  entriesOf = (k) => visible(report.config[k], currentGroup()),
   sectionsOf = (k) => currentGroup().sections.filter((s) => s.kind === k);
 export const total = () => report.groups.reduce((a, b) => a + b.summary.count, 0);
 
-export function show(data, label, reset = true, added) {
+export function show(data, label, { reset = true, change, selection, removed, moved } = {}) {
+  const previous = !reset && report ? currentGroup() : null;
   report = data;
+  if (moved == null) undo = removed;
   legacy = null;
   filename = label;
-  groupIndex = reset ? 0 : Math.min(groupIndex, data.groups.length - 1);
+  // Reordered imports keep the original session, regardless of its display rank.
+  groupIndex = sessionIndex(data.groups, previous);
   if (reset) {
     section = "trend";
     choice = {};
+    expanded.clear();
     query = "";
     page = range = 0;
   }
-  if (added) {
-    section = added;
-    choice[added] = data.config[added].length - 1;
+  if (selection) Object.assign(choice, selection);
+  if (change) {
+    section = change.kind;
+    choice[section] = uid(section, change.item);
   }
+  if (change?.kind === "recent" && change.previous && expanded.delete(change.previous.key))
+    expanded.add(change.item.key);
   render();
+  if (section === "recent" && (change || selection || moved != null)) {
+    const rows = document.querySelectorAll(".range");
+    const index = moved ?? selectedIndex(sectionsOf("recent"), choice.recent);
+    const target =
+      rows[index]?.querySelector(moved != null ? ".grip" : "[data-act=edit]") ??
+      document.querySelector(".add");
+    target?.focus({ preventScroll: true });
+    if (moved != null || (change && !change.previous)) target?.scrollIntoView({ block: "nearest" });
+    return;
+  }
+  if (change || selection) {
+    const tags = document.querySelectorAll(".stats [data-act=choose]");
+    const focus =
+      removed?.kind === section
+        ? tags[Math.min(removed.position, tags.length - 1)]
+        : document.querySelector(".stats .selected");
+    (focus ?? document.querySelector(".stats .add"))?.focus({ preventScroll: true });
+  }
+}
+
+export function undoRemoval() {
+  return undo && { data: restoreSeries(report, undo), selection: { [undo.kind]: undo.selected } };
 }
 
 export function removeSeries(kind, index) {
-  const current = Number(document.querySelector('[data-act="choose"].selected')?.dataset.id);
-  const entries = report.config[kind];
-  entries.splice(index, 1);
-  for (const group of report.groups) {
-    const target = group.sections.filter((s) => s.kind === kind)[index];
-    group.sections = group.sections.filter((s) => s !== target);
-  }
-  choice[kind] = Math.max(0, Math.min(entries.length - 1, current - (index < current ? 1 : 0)));
+  const items = sectionsOf(kind);
+  const selected = items[selectedIndex(items, choice[kind])]?.uid;
+  const next = withoutSeries(
+    report,
+    kind,
+    report.config[kind].indexOf(entriesOf(kind)[index]),
+    selected,
+    currentGroup(),
+  );
+  return { removed: next.undo, data: next.data, selection: { [kind]: next.selected } };
 }
 
 export function showLegacy(fragment, label, language) {
@@ -72,7 +117,7 @@ function shell(body) {
   const main = $("main");
   const light = document.documentElement.classList.contains("light");
   const status = report
-    ? `<button data-act="info">${icon("list")}${t("分析详情", "Analysis details")} · ${Number(report.time)} ms</button>`
+    ? `<button data-act="info">${icon("list")}${t("分析详情", "Analysis details")} · ${t("计算", "Compute")} ${Number(report.time)} ms</button>`
     : "";
   main.innerHTML = `
   <header>
@@ -127,13 +172,9 @@ function metrics(s) {
       return `<span>${key}<b>${num(count)}</b>${ratio}</span>`;
     })
     .join("");
-  return `<dl class="metrics">${body}</dl><div class="states">${states}${report.dnf ? `<span class="accent">${t("平均含 DNF", "DNF included")}</span>` : ""}</div>`;
+  return `<dl class="metrics">${body}</dl><div class="states">${states}${s === currentGroup().summary ? `<button data-act="info" class="${report.dnf ? "accent" : ""}">${report.dnf ? t("平均含 DNF", "DNF included") : t("DNF 设置", "DNF settings")}</button>` : ""}</div>`;
 }
 function dateRange(a) {
-  const day = (s) => {
-    const d = new Date(s * 1000);
-    return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000;
-  };
   const span = Math.max(a.days, day(a.to) - day(a.from) + 1);
   return `<div class="dates">
     <span>${num(a.summary.count)}${t(" 次复原", " solves")}</span>
@@ -181,7 +222,7 @@ export function render() {
     count = report.groups.length;
   const diagnostics = report.errors.length
     ? `<details class="warning">
-    <summary>${t("查看分析提示", "View diagnostics")} (${report.errors.length})</summary>${safe(report.errors.join("\n"))}</details>`
+    <summary>${t("查看分析提示", "View diagnostics")} (${report.errors.length})</summary>${safe(report.errors.map(diagnostic).join("\n"))}</details>`
     : "";
   shell(`
     <div class="context row">
@@ -199,9 +240,11 @@ export function render() {
       </div>
       ${dateRange(group)}
     </div>
+    ${group.outOfOrder ? `<p class="warning">${t("时间戳有倒序。复原序号、PB 和按次数或比例统计的近期成绩均按导出顺序计算。", "Timestamps are out of order. Solve numbers, PBs and recent counts or percentages follow export order.")}</p>` : ""}
     ${diagnostics}
     ${report.show ? metrics(group.summary) : ""}
-    <nav id="nav"></nav><section id="panel"></section>`);
+    <nav id="nav"></nav>
+    ${undo ? `<div class="row undo" role="status">${t("已移除 ", "Removed ")}${safe(seriesName(undo.item, undo.kind))} <button class="textbtn" data-act="undo">${t("撤销", "Undo")}</button></div>` : ""}<section id="panel"></section>`);
   const tabs = [
     ["trend", t("趋势", "Trends")],
     ["group", t("分布", "Distribution")],
@@ -221,38 +264,57 @@ export function render() {
         "</button>",
     )
     .join("");
+  $("nav").onscroll = navEdges;
   panel();
+}
+function navEdges() {
+  const nav = $("nav");
+  if (!nav) return;
+  nav.style.setProperty("--start", nav.scrollLeft > 1 ? "transparent" : "black");
+  nav.style.setProperty(
+    "--end",
+    nav.scrollWidth - nav.clientWidth - nav.scrollLeft > 1 ? "transparent" : "black",
+  );
+}
+function revealTab() {
+  const nav = $("nav"),
+    tab = nav?.querySelector(".selected");
+  if (!tab) return;
+  const box = nav.getBoundingClientRect(),
+    item = tab.getBoundingClientRect();
+  if (item.left < box.left + 16) nav.scrollLeft += item.left - box.left - 16;
+  else if (item.right > box.right - 16) nav.scrollLeft += item.right - box.right + 16;
+  navEdges();
 }
 function empty(msg) {
   return `<div class="empty">${icon(section || "file")}${safe(msg)}</div>`;
 }
-function panel() {
+function panel(temporary = false) {
   drawChart = null;
   document.querySelectorAll("#nav button").forEach((b) => {
     b.classList.toggle("selected", b.dataset.id === section);
     b.setAttribute("aria-pressed", b.dataset.id === section);
   });
+  revealTab();
   const all = sectionsOf(section);
+  if (temporary)
+    all.push({ kind: "trend", key: "single", scale: 1, values: singles(currentGroup()) });
   if (section === "notes") return notes(all[0]?.rows ?? []);
+  if (section === "recent") return recent(all);
   if (!all.length) {
     $("panel").innerHTML =
       `<div class="sides toolbar">${seriesControls(section, [], -1)}</div>` +
       empty(t("点击 ＋ 添加统计口径。", "Click + to add a statistic."));
     return;
   }
-  let id =
-    choice[section] ??
-    (section === "trend"
-      ? Math.max(
-          0,
-          all.findIndex((q) => q.key === "ao100" && q.values.some((v) => v != null)),
-        )
-      : 0);
-  if (!all[id]) id = 0;
-  const s = all[id],
+  const id = temporary ? all.length - 1 : selectedIndex(all, choice[section]);
+  let s = all[id],
     count = currentGroup().summary.count;
-  const controls = seriesControls(section, report.config[section], id);
-  if (section === "recent") return recent(all, controls, id);
+  if (s.key.startsWith("sr"))
+    s = { ...s, rate: true, values: success(singles(currentGroup()), s.scale) };
+  const controls =
+    seriesControls(section, entriesOf(section), id) +
+    (temporary ? `<small>${t("单次预览", "Single preview")}</small>` : "");
   let rhs = "";
   if (section === "trend") {
     const ranges = [
@@ -260,7 +322,7 @@ function panel() {
       ...[500, 100].filter((v) => count > v).map((v) => [v, t("近 ", "Last ") + v]),
     ];
     if (!ranges.some(([v]) => v === range)) range = 0;
-    rhs = optionsRow(ranges, range, "range");
+    if (!temporary) rhs = optionsRow(ranges, range, "range");
   } else if (section === "pb")
     rhs = `<small>${Number(s.rows.length)}${t(" 次刷新 PB", " personal bests")}</small>`;
   else
@@ -273,15 +335,39 @@ function panel() {
   const insufficient = count < s.scale;
   const valid = s.values?.some((v) => v != null) || s.bins?.length || s.rows?.length;
   if (!valid) {
+    const windows = num(count - s.scale + 1);
+    const msg = insufficient
+      ? t(
+          `记录不足，还需 ${num(s.scale - count)} 次才有首个完整窗口。`,
+          `Need ${num(s.scale - count)} more solves for the first window.`,
+        )
+      : s.scale === 1
+        ? t("所有单次均为 DNF。", "All solves are DNF.")
+        : s.key.startsWith("ao")
+          ? t(
+              `共 ${windows} 个完整窗口，均因 DNF 过多无成绩。`,
+              `All ${windows} windows exceed the DNF limit.`,
+            )
+          : t(`共 ${windows} 个完整窗口，均含 DNF。`, `All ${windows} windows contain DNF.`);
+    const single = all.findIndex((item) => item.key === "single");
+    $("panel").innerHTML =
+      body +
+      empty(msg) +
+      (insufficient && single >= 0
+        ? `<button data-act="choose" data-id="${single}">${t("查看单次", "View singles")}</button>`
+        : `<button data-act="info">${t("分析详情", "Analysis details")}</button>`);
+    return;
+  }
+  if (section === "trend" && range && !s.values.slice(-range).some((v) => v != null)) {
     $("panel").innerHTML =
       body +
       empty(
-        insufficient
-          ? t("记录不足，至少需要 ", "At least ") +
-              Number(s.scale) +
-              t(" 次复原。", " solves needed.")
-          : t("此指标没有有效成绩。", "No valid scores for this statistic."),
-      );
+        t(
+          `近 ${range} 次没有有效成绩，全部范围仍有数据。`,
+          `No valid scores in the last ${range} solves. Earlier results are available.`,
+        ),
+      ) +
+      `<button data-act="range" data-id="0">${t("查看全部", "Show all")}</button>`;
     return;
   }
   if (section === "group" && (s.bins.at(-1)[0] - s.bins[0][0]) / s.step >= 1620) {
@@ -295,14 +381,16 @@ function panel() {
       );
     return;
   }
+  if (section === "group" && !s.quartiles)
+    s.quartiles = legacyQuartiles(currentGroup(), s, report.dnf);
   const trend = section === "trend",
     pb = section === "pb";
   if (pb && s.rows.length === 1) {
-    $("panel").innerHTML = `${body}<div class="list">${records(s.rows, true)}</div>`;
+    $("panel").innerHTML = `${body}<div class="list">${records(s.rows, s)}</div>`;
     return;
   }
   const cap = trend
-    ? `${t("最新", "Latest")} <strong>${fmt(s.values.at(-1))}</strong>`
+    ? `${t("最新", "Latest")} <strong>${s.rate ? `${s.values.at(-1).toFixed(1)}%` : fmt(s.values.at(-1))}</strong>`
     : pb
       ? t("首次", "First") +
         " <strong>" +
@@ -316,53 +404,145 @@ function panel() {
   const axis =
     section === "group"
       ? t("次数 / 用时（秒）", "Frequency / time (s)")
-      : t("用时（秒） / 复原序号", "Time (s) / solve number");
+      : s.rate
+        ? t("成功率 / 复原序号", "Success / solve number")
+        : t("用时（秒） / 复原序号", "Time (s) / solve number");
   body += `<div class="caption"><span><span class="dot">●</span>　${cap}</span><span>${axis}</span></div>`;
-  const gap = trend
-    ? t("断开处表示 DNF 或记录不足。", "Gaps indicate DNF or insufficient data.")
-    : pb
-      ? t("展开记录可查看打乱与注释。", "Expand a record to see details.")
-      : t("每个区间包含左端点，不包含右端点。", "Each interval includes its lower bound only.");
+  const gap = s.rate
+    ? t(
+        "成功率含 OK 和 +2，分母含 DNF。",
+        "OK and +2 count as successes. All attempts count toward the window.",
+      )
+    : trend
+      ? t(
+          "断开处表示 DNF 或记录不足。选择缺失的平均成绩可查看窗口明细。",
+          "Gaps indicate DNF or insufficient data. Click a missing average to inspect its window.",
+        )
+      : pb
+        ? t(
+            "选点后查看明细，或按 Enter 展开对应 PB。",
+            "Select a point for details or press Enter to open the PB record.",
+          )
+        : t(
+            "区间左闭右开。竖线按有效成绩数量划分四等份，悬停或轻触可查看分位成绩。",
+            "Bins include the lower bound only. Lines divide valid results into quarters. Hover or tap for percentile times.",
+          );
   body += `<div class="chart">
-    <canvas id="canvas" tabindex="0" aria-label="${safe(s.key)} ${axis}"></canvas>
+    <canvas id="canvas" aria-describedby="chartHelp" tabindex="0" aria-label="${safe(s.key)} ${axis}"></canvas>
     <div class="tip" hidden id="tip"></div>
-  </div><p class="legend">${gap}</p>`;
+  </div><div id="cursor" hidden class="series"></div><span id="reading" class="sr" role="status" aria-atomic="true"></span><p class="legend" id="chartHelp">${gap} ${t("方向键逐点查看，Home / End 跳到首尾。", "Use arrows to step and Home / End to jump.")}</p>`;
   if (pb)
     body += `<div class="sides grouphead">
     <h3>${t("个人最佳记录", "Personal bests")}</h3><small>${t("最近优先", "Newest first")}</small>
-  </div><div class="list">${records(s.rows.slice().reverse(), true)}</div>`;
+  </div><div class="list">${records(s.rows.slice().reverse(), s)}</div>`;
   $("panel").innerHTML = body;
-  drawChart = () => plot(s, currentGroup(), range);
+  drawChart = () => plot(s, currentGroup(), range, showWindow);
   drawChart();
 }
-function recent(sections, controls, selected) {
-  // Keep the other summaries visible for comparison, with the selected range first.
-  const rows = sections.map(({ summary }, i) => {
-    const label = seriesName(report.config.recent[i], "recent");
-    const content = summary
-      ? metrics(summary)
-      : `<p>${t("此范围内没有记录。", "No solves in this period.")}</p>`;
-    return `<section class="range"><div class="sides"><h3>${safe(label)}</h3>
-      <small>${num(summary?.count || 0)}${t(" 条记录", " records")}</small></div>${content}</section>`;
-  });
-  const [first] = rows.splice(selected, 1);
-  $("panel").innerHTML = `<div class="sides toolbar">${controls}</div>${first}${rows.join("")}`;
+function showWindow(first, last) {
+  showSolves(
+    t("窗口明细", "Window details"),
+    Array.from({ length: last - first + 1 }, (_, i) => first + i),
+  );
 }
-function records(rows, pbs = false) {
+function showSolves(title, indices) {
+  const group = currentGroup();
+  const values = singles(group);
+  const dnfs = new Set(group.dnfs);
+  const lines = [];
+  for (const i of indices) {
+    const state = dnfs.has(i) || values?.[i] === null ? "DNF" : fmt(values?.[i]);
+    lines.push(`#${num(i + 1)} · ${short(group.dates[i], true)} · ${state}`);
+  }
+  modal(title, `<p class="num">${lines.join("<br>")}</p>`);
+}
+
+function noSolves(key) {
+  const msg = t("此范围内没有记录。", "No solves in this period.");
+  if (!key.includes("-")) return msg;
+  const [start, end = start] = key.split(",").map(Date.parse);
+  let nearest = 0,
+    distance = Infinity;
+  const dates = currentGroup().dates;
+  for (const [i, stamp] of dates.entries()) {
+    const time = Date.parse(short(stamp).replaceAll(".", "-"));
+    const diff = Math.max(start - time, time - end, 0);
+    if (diff < distance) {
+      distance = diff;
+      nearest = i;
+    }
+  }
+  return (
+    msg +
+    `<button class="textbtn" data-act="day" data-id="${nearest}">${t("最近练习日", "Nearest practice day")} · ${short(dates[nearest])}</button>`
+  );
+}
+function recent(sections) {
+  const entries = entriesOf("recent");
+  const move = t(
+    "拖动排序，也可使用上下方向键",
+    "Drag to reorder or use the up and down arrow keys",
+  );
+  const rows = sections.map(({ summary, incomplete }, i) => {
+    const item = entries[i];
+    const label = seriesName(item, "recent"),
+      count = summary?.count || 0;
+    const content = incomplete
+      ? t(
+          "旧报告缺少单次或罚时数据，请重新分析。",
+          "Reanalyze to recover missing solve or penalty data.",
+        )
+      : summary
+        ? metrics(summary)
+        : `<p>${noSolves(item.key)}</p>`;
+    const shortfall = Number(item.key) > count;
+    const open = expanded.has(item.key);
+    const total = incomplete
+      ? "—"
+      : (shortfall ? t("本组仅 ", "Only ") : "") + num(count) + t(" 条记录", " records");
+    return `<section class="range${item.scope ? " scoped" : ""}" data-index="${i}">
+      <div class="rangeTitle">
+        <div class="row rangeLabel"><h3>${safe(label)}</h3><small>${total}</small></div>
+        <div class="row rangeActions">
+          <button class="textbtn" data-act="edit" data-kind="recent" data-id="${i}">${icon("edit")}${t("编辑", "Edit")}</button>
+          <button class="textbtn" data-act="adjacent" data-id="${i}" aria-controls="adjacent-${i}" aria-expanded="${open}">${t("对比上一段", "Compare previous")}${icon("down")}</button>
+        </div>
+        ${sections.length > 1 ? `<button class="icon grip" aria-label="${safe(label)} · ${move}" title="${move}">${icon("grip")}</button>` : ""}
+      </div>
+      <div class="adjacent" id="adjacent-${i}" ${open ? "" : "hidden"}>${open ? comparison(item.key) : ""}</div>${content}</section>`;
+  });
+  $("panel").innerHTML =
+    `<div class="toolbar"><button class="control add" data-act="add" data-kind="recent">${icon("plus")}${t("新增口径", "Add range")}</button></div>${rows.join("") || empty(t("点击 ＋ 添加口径。", "Click + to add a range."))}`;
+}
+// A missing demo scramble is fetched only when its row is actually expanded.
+document.addEventListener(
+  "toggle",
+  (event) => {
+    const details = event.target;
+    if (!details.open || !details.matches("details")) return;
+    const slot = details.querySelector("code[data-solve]");
+    if (slot && !slot.hasChildNodes()) revealScramble(slot, report.sourceId, currentGroup());
+  },
+  true,
+);
+
+function records(rows, pbs = null) {
   return rows
     .map((r) => {
+      const deferred = r.scr === null;
       const timing = r.state === "DNF" ? "DNF" : fmt(r.t) + (r.state === "+2" ? " +" : "");
-      return `<details>
+      return `<details${pbs ? ` data-pb="${Number(r.i)}"` : ""}>
         <summary>
           <small class="num">#${num(r.i)}</small><b class="num">${pbs ? fmt(r.value) : timing}</b>
-          <span class="clip">${safe(r.msg || r.scr || "—")}</span><time>${short(r.at)}</time>${icon("down")}
+          <span class="clip">${safe(r.msg || (deferred ? t("展开查看打乱", "Expand for scramble") : r.scr) || "—")}</span><time>${short(r.at)}</time>${icon("down")}
         </summary>
         <dl class="desc">
           <dt>${t("时间", "Date")}</dt><dd>${short(r.at, true)}</dd>
           <dt>${t("单次", "Single")}</dt><dd>${fmt(r.t)} · ${safe(r.state)}</dd>
-          <dt>${t("打乱", "Scramble")}</dt><dd><code>${safe(r.scr || "—")}</code></dd>
+          <dt>${t("打乱", "Scramble")}</dt><dd>${deferred ? `<code data-solve="${Number(r.i)}"></code>` : `<code>${safe(r.scr || "—")}</code>`}</dd>
           ${r.msg ? `<dt>${t("注释", "Note")}</dt><dd>${safe(r.msg)}</dd>` : ""}
         </dl>
+        ${pbs?.scale > 1 ? `<button class="textbtn" data-act="window" data-id="${Number(r.i)}">${t(`查看这 ${pbs.scale} 次`, `View ${pbs.scale} solves`)}</button>` : ""}
       </details>`;
     })
     .join("");
@@ -412,6 +592,7 @@ function notes(rows) {
 }
 
 export function jump(i) {
+  expanded.clear();
   groupIndex = (i + report.groups.length) % report.groups.length;
   query = "";
   page = 0;
@@ -423,6 +604,45 @@ export function jump(i) {
 export function viewAction(action, v) {
   if (!report) return;
   switch (action) {
+    case "adjacent": {
+      const box = $(`adjacent-${v}`),
+        key = entriesOf("recent")[+v].key;
+      box.hidden = !box.hidden;
+      box.previousElementSibling
+        .querySelector("[data-act=adjacent]")
+        .setAttribute("aria-expanded", !box.hidden);
+      if (box.hidden) expanded.delete(key);
+      else {
+        expanded.add(key);
+        box.innerHTML = comparison(key);
+      }
+      break;
+    }
+    case "window":
+      openWindow(+v);
+      break;
+    case "locate": {
+      $("modal").close();
+      const stat = activePB();
+      const trends = sectionsOf("trend");
+      const target =
+        trends.find((s) => s.key === stat.key) ?? trends.find((s) => s.key === "single");
+      section = "trend";
+      range = 0;
+      choice.trend = target?.uid;
+      panel(!target);
+      $("canvas")?.focus();
+      $("canvas")?.pin(+v - 1);
+      break;
+    }
+    case "day": {
+      const dates = currentGroup().dates;
+      const day = short(dates[+v]);
+      const indices = [];
+      for (const [i, stamp] of dates.entries()) if (short(stamp) === day) indices.push(i);
+      showSolves(day, indices);
+      break;
+    }
     case "prev":
       jump(groupIndex - 1);
       break;
@@ -439,13 +659,17 @@ export function viewAction(action, v) {
       query = "";
       panel();
       break;
-    case "choose":
-      choice[section] = +v;
+    case "choose": {
+      const items = sectionsOf(section);
+      choice[section] = items[+v].uid;
       panel();
+      $("panel").querySelector(".stats .selected").focus({ preventScroll: true });
       break;
+    }
     case "range":
       range = +v;
       panel();
+      $("panel").querySelector("[data-act=range].selected")?.focus({ preventScroll: true });
       break;
     case "more":
       page += +v;
@@ -455,8 +679,86 @@ export function viewAction(action, v) {
   }
 }
 
+document.addEventListener("pointerdown", (e) => {
+  if (!$("cursor")?.hidden && !e.target.closest("#canvas,#cursor")) $("canvas")?.dismiss?.();
+});
 let raf;
 window.addEventListener("resize", () => {
   cancelAnimationFrame(raf);
-  raf = requestAnimationFrame(() => drawChart?.());
+  raf = requestAnimationFrame(() => {
+    revealTab();
+    drawChart?.();
+  });
 });
+
+function comparison(key) {
+  const result = adjacent(currentGroup(), key, report.dnf);
+  if (!result || (report.zone && report.zone !== Intl.DateTimeFormat().resolvedOptions().timeZone))
+    return t("请重新分析以获取本地单次数据。", "Reanalyze to load local solve data.");
+  if (result.missing)
+    return t(
+      `还差 ${num(result.missing)} 次才可对比。`,
+      `Need ${num(result.missing)} more solves to compare.`,
+    );
+  const { previous: a, current: b } = result;
+  const none = t("无练习记录", "No practice records");
+  if (!a || !b) return `${!b ? t("本段", "Current") : t("上一段", "Previous")} · ${none}`;
+  const date = (d) => new Date(d * 86400000).toISOString().slice(0, 10);
+  const span = (r) => `#${num(r.first)}–${num(r.last)} · ${date(r.from)} – ${date(r.to)}`;
+  const signed = (x, f = String) => (x > 0 ? "+" : x < 0 ? "−" : "") + f(Math.abs(x));
+  const pct = (r) => (100 * r.sub) / r.total;
+  const rows = [
+    [t("练习天数", "Days"), (r) => r.days, signed(b.days - a.days)],
+    [t("有效 / 总数", "Valid / all"), (r) => `${r.count} / ${r.total}`, signed(b.count - a.count)],
+    ...[
+      ["mean", report.dnf ? t("平均含 DNF", "Mean incl. DNF") : t("有效平均", "Valid mean")],
+      ["median", t("中位数", "Median")],
+      ["p90", "P90"],
+    ].map(([k, label]) => [
+      label,
+      (r) => fmt(r[k]),
+      a[k] == null || b[k] == null ? "—" : signed(b[k] - a[k], fmt),
+    ]),
+    [
+      "Sub 15",
+      (r) => `${r.sub} / ${r.total} (${pct(r).toFixed(1)}%)`,
+      signed(pct(b) - pct(a), (n) => n.toFixed(1)) + t(" 个百分点", " pp"),
+    ],
+  ];
+  const prev = t("上一段", "Previous"),
+    now = t("本段", "Current");
+  return `<p>${prev} · ${span(a)}<br>${now} · ${span(b)}</p><table><thead><tr><th></th><th>${prev}</th><th>${now}</th><th>${t("变化", "Change")}</th></tr></thead><tbody>${rows.map(([label, value, delta]) => `<tr><th>${label}</th><td>${value(a)}</td><td>${value(b)}</td><td>${delta}</td></tr>`).join("")}</tbody></table><p>${t("用时越低越快。中位数和 P90 只计成功单次，Sub 15 以全部尝试为分母。", "Lower times are faster. Median and P90 use valid solves. Sub 15 uses all attempts.")}</p>`;
+}
+function activePB() {
+  const items = sectionsOf("pb");
+  return items[selectedIndex(items, choice.pb)];
+}
+function openWindow(end) {
+  const stat = activePB(),
+    group = currentGroup();
+  const index = stat.rows.findIndex((r) => r.i === end);
+  const pb = stat.rows[index],
+    prev = stat.rows[index - 1];
+  const change = prev
+    ? `${t("上次 ", "Previous ")}${fmt(prev.value)} · ${t("快了 ", "Improved by ") + fmt(prev.value - pb.value)} s`
+    : t("首次 PB", "First PB");
+  const rows = pbWindow(group, end, stat, report.dnf);
+  const body = rows
+    .map((r) => {
+      const trim =
+        r.trim < 0
+          ? t("去掉最快", "Fastest trimmed")
+          : r.trim
+            ? t("去掉最慢", "Slowest trimmed")
+            : "";
+      return `<div class="solve"><span>#${num(r.number)}</span><b>${fmt(r.time)}${r.miss ? " DNF" : r.plus ? " +2" : ""}</b><span>${trim}</span></div>`;
+    })
+    .join("");
+  modal(
+    `${stat.key} PB · ${fmt(pb.value)}`,
+    `<p>${change}</p>${body}${group.failed ? "" : `<p>${t("旧报告可能缺少罚时信息，重新分析可补齐。", "Analyze again for missing penalty information in this older report.")}</p>`}
+ <div class="row windowActions">
+ ${singles(group)?.some((v) => v != null) || sectionsOf("trend").some((s) => s.key === stat.key) ? `<button class="textbtn" data-act="locate" data-id="${end}">${t("在趋势中定位", "Locate in Trends")}</button>` : ""}
+ <button class="textbtn" data-act="moves" data-id="${end}">${t("查看打乱", "Scrambles")}</button></div>`,
+  );
+}

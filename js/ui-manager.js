@@ -18,6 +18,8 @@ const $ = (id) => document.getElementById(id),
   pad = (n) => String(Number(n)).padStart(2, "0");
 const safe = (x) => String(x ?? "").replace(/[<>&"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const icons = {
+  grip: "M9 5h.2M15 5h.2M9 12h.2M15 12h.2M9 19h.2M15 19h.2",
+  edit: "M14 5l5 5M4 20l5-1L21 7l-5-5L4 14z",
   cube: "M12 1 22 6.5v11L12 23 2 17.5v-11ZM12 23V12L2 6.5M12 12 22 6.5M7 3.75l10 5.5v11M7 20.25v-11l10-5.5",
   file: "M4 3h10l6 6v12H4ZM14 3v6h6M8 13h8M8 17h5",
   load: "M4 14v6h16v-6M12 16V3M7 8l5-5 5 5",

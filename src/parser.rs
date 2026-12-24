@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use chrono::{DateTime, Local, Offset};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::options::AnalysisOption;
 use crate::record::{Record, SolveState};
@@ -10,29 +10,94 @@ use crate::time::Milliseconds;
 
 /// Parse all recoverable sessions, ignoring diagnostics.
 pub fn parse_sessions(input: &str) -> Vec<Session> {
-    parse_sessions_with_errors(input).0
+    parse_export(input).0
 }
 
 /// Preserve usable records even when their metadata is missing.
 pub fn parse_sessions_with_errors(input: &str) -> (Vec<Session>, Vec<String>) {
+    let (sessions, diagnostics) = parse_export(input);
+    (
+        sessions,
+        diagnostics.into_iter().map(Diagnostic::message).collect(),
+    )
+}
+
+pub(crate) enum Diagnostic {
+    Text(String),
+    BadSession(usize),
+    Rank(usize, usize),
+    Date(usize),
+    Skipped {
+        id: usize,
+        first: usize,
+        count: usize,
+        reason: &'static str,
+    },
+}
+
+impl Diagnostic {
+    fn message(self) -> String {
+        match self {
+            Self::Text(text) => text,
+            Self::BadSession(id) => t!("error.bad-session", id = id).into_owned(),
+            Self::Rank(id, rank) => t!("error.bad-rank", id = id, rank = rank).into_owned(),
+            Self::Date(id) => t!("error.bad-date", id = id).into_owned(),
+            Self::Skipped {
+                id,
+                first,
+                count,
+                reason,
+            } => t!(
+                "error.skipped",
+                id = id,
+                first = first,
+                count = count,
+                reason = t!(reason)
+            )
+            .into_owned(),
+        }
+    }
+
+    pub(crate) fn value(self) -> Value {
+        match self {
+            Self::Text(text) => Value::String(text),
+            Self::BadSession(id) => json!({"code":"session","id":id}),
+            Self::Rank(id, rank) => json!({"code":"rank","id":id,"rank":rank}),
+            Self::Date(id) => json!({"code":"date","id":id}),
+            Self::Skipped {
+                id,
+                first,
+                count,
+                reason,
+            } => json!({"code":reason,"id":id,"first":first,"count":count}),
+        }
+    }
+}
+
+pub(crate) fn parse_export(input: &str) -> (Vec<Session>, Vec<Diagnostic>) {
     let data: Value = match serde_json::from_str(input) {
         Ok(data) => data,
         Err(e) => {
             return (
                 Vec::new(),
-                vec![t!("error.bad-json", line = e.line(), column = e.column()).into_owned()],
+                vec![Diagnostic::Text(
+                    t!("error.bad-json", line = e.line(), column = e.column()).into_owned(),
+                )],
             );
         }
     };
     let Some(root) = data.as_object() else {
-        return (Vec::new(), vec![t!("error.bad-root").into_owned()]);
+        return (
+            Vec::new(),
+            vec![Diagnostic::Text(t!("error.bad-root").into_owned())],
+        );
     };
     let metadata = data
         .pointer("/properties/sessionData")
         .and_then(Value::as_str)
         .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
         .unwrap_or_default();
-    let mut sessions = Vec::new();
+    let mut pending = Vec::new();
     let mut errors = Vec::new();
     let mut ranks = HashSet::new();
     let mut found = false;
@@ -46,27 +111,40 @@ pub fn parse_sessions_with_errors(input: &str) -> (Vec<Session>, Vec<String>) {
         };
         found = true;
         let Some(rows) = value.as_array() else {
-            errors.push(t!("error.bad-session", id = id).into_owned());
+            errors.push(Diagnostic::BadSession(id));
             continue;
         };
         let records = parse_records(rows, id, &mut errors);
-        let Some(first) = records.first() else {
-            continue;
-        };
-        let meta = metadata.get(id.to_string()).unwrap_or(&Value::Null);
-        let rank = meta
+        if !records.is_empty() {
+            let meta = metadata.get(id.to_string()).unwrap_or(&Value::Null);
+            pending.push((id, meta, records, None));
+        }
+    }
+    if !found {
+        errors.push(Diagnostic::Text(t!("error.bad-root").into_owned()));
+    }
+    // Reserve explicit ranks before assigning any fallback. Lowest numeric ID wins ties.
+    pending.sort_unstable_by_key(|entry| entry.0);
+    for (_, meta, _, reserved) in &mut pending {
+        *reserved = meta
             .get("rank")
             .and_then(Value::as_u64)
             .and_then(|n| usize::try_from(n).ok())
-            .filter(|&n| n > 0 && ranks.insert(n))
-            .unwrap_or_else(|| {
-                let mut rank = id.max(1);
-                while !ranks.insert(rank) {
-                    rank = rank.checked_add(1).unwrap_or(1);
-                }
-                errors.push(t!("error.bad-rank", id = id, rank = rank).into_owned());
-                rank
-            });
+            .filter(|&n| n > 0 && ranks.insert(n));
+    }
+    let mut sessions = Vec::with_capacity(pending.len());
+    let mut next = 1_usize;
+    for (id, meta, records, reserved) in pending {
+        let Some(first) = records.first() else {
+            continue;
+        };
+        let rank = reserved.unwrap_or_else(|| {
+            while !ranks.insert(next) {
+                next = next.saturating_add(1);
+            }
+            errors.push(Diagnostic::Rank(id, next));
+            next
+        });
         let name = meta
             .get("name")
             .and_then(Value::as_str)
@@ -86,14 +164,14 @@ pub fn parse_sessions_with_errors(input: &str) -> (Vec<Session>, Vec<String>) {
             .and_then(|dates| Some((timestamp(dates.get(0)?)?, timestamp(dates.get(1)?)?)))
             .filter(|&(start, end)| start <= actual.0 && end >= actual.1)
             .unwrap_or_else(|| {
-                errors.push(t!("error.bad-date", id = id).into_owned());
+                errors.push(Diagnostic::Date(id));
                 actual
             });
-        sessions.push(Session::from(rank, name, range, records));
+        let mut session = Session::from(rank, name, range, records);
+        session.id = id;
+        sessions.push(session);
     }
-    if !found {
-        errors.push(t!("error.bad-root").into_owned());
-    }
+
     sessions.sort_unstable_by_key(Session::rank);
     (sessions, errors)
 }
@@ -107,7 +185,7 @@ fn timestamp(value: &Value) -> Option<i64> {
     Some(seconds)
 }
 
-fn parse_records(rows: &[Value], id: usize, errors: &mut Vec<String>) -> Vec<Record> {
+fn parse_records(rows: &[Value], id: usize, errors: &mut Vec<Diagnostic>) -> Vec<Record> {
     // Keep diagnostics bounded even when an entire session is malformed.
     let mut skipped = BTreeMap::new();
     let mut records = Vec::new();
@@ -121,16 +199,12 @@ fn parse_records(rows: &[Value], id: usize, errors: &mut Vec<String>) -> Vec<Rec
         }
     }
     for (key, (first, count)) in skipped {
-        errors.push(
-            t!(
-                "error.skipped",
-                id = id,
-                count = count,
-                first = first,
-                reason = t!(key)
-            )
-            .into_owned(),
-        );
+        errors.push(Diagnostic::Skipped {
+            id,
+            first,
+            count,
+            reason: key,
+        });
     }
     records
 }

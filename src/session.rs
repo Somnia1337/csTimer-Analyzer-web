@@ -10,6 +10,8 @@ use crate::time::Milliseconds;
 /// A training session, same as the "session" in csTimer.
 #[derive(Debug, Clone)]
 pub struct Session {
+    /// Original csTimer session key, independent of display order.
+    pub(crate) id: usize,
     rank: usize,
     name: String,
     date_time: (i64, i64),
@@ -22,6 +24,7 @@ impl Session {
     pub fn from(rank: usize, name: String, date_time: (i64, i64), records: Vec<Record>) -> Self {
         Self::from_shared(
             rank,
+            rank,
             name,
             date_time,
             records.into_iter().map(Rc::new).collect(),
@@ -29,6 +32,7 @@ impl Session {
     }
 
     fn from_shared(
+        id: usize,
         rank: usize,
         name: String,
         date_time: (i64, i64),
@@ -41,6 +45,7 @@ impl Session {
             .collect();
 
         Self {
+            id,
             rank,
             name,
             date_time,
@@ -59,6 +64,7 @@ impl Session {
         }
 
         Some(Self::from_shared(
+            self.id,
             self.rank,
             self.name.clone(),
             self.date_time,

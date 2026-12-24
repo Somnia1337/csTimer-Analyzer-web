@@ -1,0 +1,285 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { points } from "../js/charts.js";
+import {
+  mergeDelta,
+  normalizeSnapshot,
+  restoreSeries,
+  retained,
+  selectedIndex,
+  sessionIndex,
+  visible,
+  withoutSeries,
+} from "../js/state.js";
+import { adjacent, pbWindow, success, windowMedian } from "../js/stats.js";
+
+function fixture() {
+  const trend = [{ key: "single" }, { key: "ao300" }];
+  const group = [
+    { key: "single", interval: 0 },
+    { key: "single", interval: 500 },
+  ];
+  const sections = [
+    ...trend.map(({ key }) => ({
+      kind: "trend",
+      uid: `trend:${key}`,
+      key,
+      scale: key === "single" ? 1 : 300,
+      values: [null],
+    })),
+    ...group.map(({ key, interval }) => ({
+      kind: "group",
+      uid: `group:single,${interval}`,
+      interval,
+      key,
+      scale: 1,
+      step: 500,
+      bins: [],
+    })),
+  ];
+  return {
+    schema: 1,
+    sourceId: "test",
+    dnf: false,
+    errors: [],
+    config: { dnf: false, trend, group, recent: [], pb: [] },
+    groups: [{ id: 4, name: "x", dates: [123], summary: { count: 1 }, sections }],
+  };
+}
+
+test("stable identities restore order, preserving old large windows and equal effective steps", () => {
+  const data = fixture();
+  data.groups[0].sections.reverse();
+  assert.deepEqual(normalizeSnapshot(data), fixture());
+  for (const alias of ["mo1", "ao1"]) {
+    const legacy = fixture();
+    delete legacy.schema;
+    for (const s of legacy.groups[0].sections) delete s.uid;
+    legacy.config.trend[0].key = alias;
+    assert.deepEqual(normalizeSnapshot(legacy).config, fixture().config);
+  }
+});
+test("reject missing, duplicate, mismatched, or malformed sections", () => {
+  for (const change of [
+    (g) => g.sections.pop(),
+    (g) => (g.sections[1] = g.sections[0]),
+    (g) => (g.sections[0].key = "ao300"),
+    (g) => g.sections[0].values.pop(),
+    (g) => g.dates.pop(),
+    (g) => (g.sections[2].interval = 500),
+  ]) {
+    const data = fixture();
+    change(data.groups[0]);
+    assert.throws(() => normalizeSnapshot(data));
+  }
+  for (const key of ["ao2", "mo1", "ao1", "2025-02-29"]) {
+    const data = fixture();
+    const recent = key.includes("-");
+    const kind = recent ? "recent" : "trend";
+    data.config[kind].push({ key });
+    data.groups[0].sections.push({
+      kind,
+      key,
+      uid: `${kind}:${key}`,
+      scale: 2,
+      values: [null],
+      summary: null,
+    });
+    assert.throws(() => normalizeSnapshot(data));
+  }
+});
+test("remove before selection, remove last, clear, add again, reject unrelated deltas", () => {
+  const data = fixture();
+  const id = "trend:ao300";
+  const first = withoutSeries(data, "trend", 0, id);
+  assert.equal(first.selected, id);
+  assert.equal(first.data.groups[0].sections[0].values, data.groups[0].sections[1].values);
+  const last = withoutSeries(data, "trend", 1, id);
+  assert.equal(last.selected, "trend:single");
+  const empty = withoutSeries(last.data, "trend", 0, last.selected);
+  assert.equal(empty.selected, null);
+  const delta = {
+    sourceId: data.sourceId,
+    dnf: false,
+    time: 12,
+    groups: [{ id: 4, count: 1, sections: [data.groups[0].sections[0]] }],
+  };
+  assert.deepEqual(mergeDelta(empty.data, delta, last.data.config, "trend"), {
+    ...last.data,
+    time: 12,
+  });
+  for (const patch of [
+    { sourceId: "other" },
+    { dnf: true },
+    { groups: [{ ...delta.groups[0], id: 2 }] },
+    { groups: [{ ...delta.groups[0], count: 2 }] },
+  ])
+    assert.throws(() => mergeDelta(empty.data, { ...delta, ...patch }, last.data.config, "trend"));
+  assert.deepEqual(data, fixture());
+});
+test("selection follows session id and falls back on short sessions", () => {
+  assert.equal(sessionIndex([{ id: 5 }, { id: 4 }], { id: 4 }), 1);
+  assert.equal(sessionIndex([{ id: 5 }], { id: 4 }), 0);
+  const entries = [
+    { uid: "trend:single" },
+    { uid: "trend:ao100", kind: "trend", key: "ao100", values: [null] },
+  ];
+  assert.equal(selectedIndex(entries), 0);
+  entries[1].values.push(0);
+  assert.equal(selectedIndex(entries), 1);
+  assert.equal(selectedIndex(entries, "trend:single"), 0);
+});
+test("drawing retains both extrema, gaps and isolated solves in one pixel", () => {
+  const values = [4, 3, 9, 0, 2, 5, null, 6, null, 3, 4];
+  assert.deepEqual([...points(values, 0, 10, () => 0)], [0, 2, 3, 5, 6, 7, 8, 9, 10, 11]);
+  assert.deepEqual([...points(values, 7, 10, (i) => i)], [7, 8, 9, 10, 11]);
+});
+
+function group(singles, dates = singles.map(() => 1704067200)) {
+  return {
+    sections: [],
+    singles,
+    dates,
+    dnfs: singles.flatMap((v, i) => (v == null ? [i + 1] : [])),
+  };
+}
+test("adjacent windows split once, share dates but never solves", () => {
+  assert.deepEqual(adjacent(group(Array(399).fill(0)), "200"), { missing: 1 });
+  for (const [n, key, span] of [
+    [400, "200", 200],
+    [51, "10%", 6],
+  ]) {
+    const data = group(Array(n).fill(0));
+    const { previous, current } = adjacent(data, key);
+    assert.equal(previous.total, span);
+    assert.equal(current.total, span);
+    assert.equal(previous.last + 1, current.first);
+    assert.equal(current.last, n);
+    assert.equal(previous.days, 1);
+    assert.equal(previous.mean, 0);
+    assert.equal(current.p90, 0);
+    assert.equal(adjacent(data, "100%").missing, n);
+  }
+});
+test("adjacent calendar dates use civil days on both sides of DST", () => {
+  const old = process.env.TZ;
+  try {
+    process.env.TZ = "America/New_York";
+    for (const end of ["2025-03-10", "2025-11-03"]) {
+      const stamps = Array.from({ length: 4 }, (_, i) => {
+        const d = new Date(`${end}T00:05:00`);
+        d.setDate(d.getDate() - 3 + i);
+        return d.getTime() / 1000;
+      });
+      const start = new Date(Date.parse(end) - 86400000).toISOString().slice(0, 10);
+      const g = group([1000, 2000, 3000, 4000], stamps);
+      for (const key of [start, `${start},${end}`]) {
+        const result = adjacent(g, key);
+        assert.equal(result.previous.mean, 1500);
+        assert.equal(result.current.mean, 3500);
+        assert.equal(result.current.days, 2);
+      }
+      assert.equal(adjacent(g, end).previous.total, 1);
+      assert.equal(adjacent(g, "2023-01-01,2023-01-02").previous, null);
+    }
+  } finally {
+    if (old === undefined) delete process.env.TZ;
+    else process.env.TZ = old;
+  }
+});
+test("DNF timing changes only the mean, not success, Sub 15 or percentiles", () => {
+  const g = { ...group([null, null, null, 14999, 15000, null]), failed: [10, 11, 12, 1] };
+  const a = adjacent(g, "3", false),
+    b = adjacent(g, "3", true);
+  assert.equal(a.previous.median, null);
+  assert.equal(a.previous.mean, null);
+  assert.equal(b.previous.mean, 11);
+  assert.equal(a.current.mean, 15000);
+  assert.equal(b.current.mean, 10000);
+  assert.equal(a.current.sub, 1);
+  assert.deepEqual({ ...a.current, mean: 10000 }, b.current);
+  assert.deepEqual(success(g.singles, 3), [null, null, 0, 100 / 3, 200 / 3, 200 / 3]);
+  assert.equal(windowMedian([4294967294, 4294967295], 2, 2), 4294967295);
+});
+test("PB tails use solve order for ties, count +2 once and sort DNF last unless enabled", () => {
+  const g = { ...group([5000, 5000, 10000, 10000, null]), failed: [1000], plus: [2] };
+  const stat = { key: "ao5", scale: 5 };
+  const rows = pbWindow(g, 5, stat, false);
+  assert.equal(rows[0].trim, -1);
+  assert.equal(rows[4].trim, 1);
+  assert.equal(rows[1].plus, true);
+  assert.equal(rows[1].time, 5000);
+  const counted = pbWindow(g, 5, stat, true);
+  assert.equal(counted[4].trim, -1);
+  assert.equal(counted[3].trim, 1);
+  assert.ok(pbWindow(g, 5, { key: "mo5", scale: 5 }, true).every((r) => !r.trim));
+});
+
+test("same session-only key in two sessions stays independent on removal, undo and reimport", () => {
+  const data = fixture();
+  const [g] = data.groups;
+  g.rank = 3;
+  data.groups.push({ ...g, id: 11, rank: 8 });
+  for (const { rank, name } of data.groups)
+    data.config.trend.push({ key: "sr5", scope: { rank, name } });
+  const normalized = normalizeSnapshot(data);
+  const { data: removed, undo } = withoutSeries(
+    normalized,
+    "trend",
+    3,
+    "trend:sr5",
+    normalized.groups[1],
+  );
+  assert.equal(undo.position, 2);
+  assert.equal(visible(removed.config.trend, g).length, 3);
+  assert.equal(visible(removed.config.trend, data.groups[1]).length, 2);
+  assert.deepEqual(restoreSeries(removed, undo), normalized);
+  const next = retained(data.config, [
+    { rank: 5, name: g.name },
+    { rank: 8, name: "renamed" },
+  ]);
+  assert.equal(next.trend.length, 2);
+  assert.equal(data.config.trend.length, 4);
+  assert.throws(() => normalizeSnapshot({ ...data, groups: [g] }));
+  data.config.trend.push({ key: "sr5" });
+  assert.throws(() => normalizeSnapshot(data));
+});
+
+test("Web uses the same time boundaries as Rust", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { fmt } = await import("../js/ui-manager.js");
+  for (const [ms, text] of JSON.parse(readFileSync(new URL("./time.json", import.meta.url))))
+    assert.equal(fmt(ms), text);
+});
+
+test("older reports keep text diagnostics and never present stale date totals", async () => {
+  const { diagnostic } = await import("../js/locale.js");
+  const { localCalendar } = await import("../js/stats.js");
+  assert.equal(diagnostic("Original warning"), "Original warning");
+  const range = { kind: "recent", uid: "recent:2020-01-01", summary: { count: 123 } };
+  const group = { dates: [1704067200], sections: [range], summary: { count: 1 } };
+  localCalendar({ groups: [group] });
+  assert.equal(group.days, 1);
+  assert.equal(range.summary, null);
+  assert.equal(range.incomplete, true);
+});
+
+test("quartile lines split painted bars in proportion to cumulative counts", async () => {
+  const { cuts } = await import("../js/charts.js");
+  assert.deepEqual(
+    cuts([1, 0, 6, 1], 8).map((m) => [m.i, m.fraction]),
+    [
+      [2, 1 / 6],
+      [2, 0.5],
+      [2, 5 / 6],
+    ],
+  );
+  assert.deepEqual(
+    cuts([1, 1, 2], 4).map((m) => [m.i, m.fraction]),
+    [
+      [0, 1],
+      [1, 1],
+      [2, 0.5],
+    ],
+  );
+});

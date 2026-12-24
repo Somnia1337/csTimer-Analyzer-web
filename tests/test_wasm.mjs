@@ -8,8 +8,10 @@ import {
   init_analysis,
   initSync,
   render_markdown,
+  report_delta,
   report_info,
   report_session,
+  window_scrambles,
 } from "../pkg/cstimer_analyzer_web.js";
 
 const binary = new URL("../pkg/cstimer_analyzer_web_bg.wasm", import.meta.url);
@@ -26,7 +28,11 @@ function analyze(options, locale = "en") {
   try {
     const info = report_info();
     assert.equal(info, report_info());
-    return { info: JSON.parse(info), report: JSON.parse(report_session(0)) };
+    return {
+      info: JSON.parse(info),
+      report: JSON.parse(report_session(0)),
+      delta: JSON.parse(report_delta(0)),
+    };
   } finally {
     clear_analysis();
   }
@@ -117,7 +123,7 @@ test("historical dates use each instant's offset and recover inverted dates", ()
       Date.parse(s) / 1000,
     ]);
     start("commented\nrecent(2024-07-01)\nrecent(2023-12-31,2023-12-31)", rows, { date: [50, 20] });
-    assert.match(report_info(), /invalid dates/);
+    assert.deepEqual(JSON.parse(report_info()).errors, [{ code: "date", id: 1 }]);
     const report = JSON.parse(report_session(0));
     assert.equal(report.from, rows[1][3]);
     assert.equal(report.to, rows[0][3]);
@@ -156,11 +162,13 @@ test("malformed files are diagnosed, partial imports keep valid data", () => {
     "en",
   );
   assert.equal(get_session_count(), 1);
-  const info = JSON.parse(report_info()).errors.join("\n");
-  assert.match(info, /missing or invalid metadata/);
-  assert.match(info, /position 3.*Invalid record/);
-  assert.match(info, /position 4.*Invalid time/);
-  assert.match(info, /position 5.*Invalid timestamp/);
+  const info = JSON.parse(report_info()).errors;
+  assert.ok(info.some((e) => e.code === "rank" && e.id === 1));
+  for (const [i, code] of ["error.shape", "error.time", "error.epoch"].entries())
+    assert.deepEqual(
+      info.find((e) => e.code === code),
+      { id: 1, code, first: i + 3, count: 1 },
+    );
   assert.equal(JSON.parse(report_session(0)).summary.mean, 11000);
   clear_analysis();
 });
@@ -232,6 +240,187 @@ test("recent percentages include 100% and open dates use Latest", () => {
     assert.deepEqual(report.sections[1].summary, report.summary);
     assert.equal(report.sections[2].key, `2023-12-01 ~ ${label}`);
     assert.deepEqual(report.sections[2].summary, report.summary);
-    assert.ok(!info.errors.some((line) => line.includes("100%")));
+    assert.ok(!info.errors.some((line) => typeof line === "string" && line.includes("100%")));
+  }
+});
+
+test("partial reports keep stable keys and agree with full reports", () => {
+  const options =
+    "dnfasok\ntrend(mo3)\ngroup(single,0)\ngroup(single,500)\npbs(ao3)\nrecent(2024-01-01)";
+  const { report, delta } = analyze(options);
+  assert.deepEqual(delta, { id: report.id, count: 3, sections: report.sections });
+  assert.deepEqual(report.dnfs, [1, 2, 3]);
+  const keys = ["trend:mo3", "group:single,0", "group:single,500", "pb:ao3", "recent:2024-01-01"];
+  for (const locale of ["en", "zh-CN"])
+    assert.deepEqual(
+      analyze(options, locale).delta.sections.map((s) => s.uid),
+      keys,
+    );
+  assert.deepEqual(analyze("dnfasok\ntrend(mo3)").delta.sections, [report.sections[0]]);
+});
+
+test("PB window lookup skips malformed solves and preserves raw DNF timings", () => {
+  const data = Buffer.from(
+    JSON.stringify({
+      session1: [
+        null,
+        [[0, 0], "U", "", 1704067200],
+        [[2000, 5000], "R", "", 1704067201],
+        [[-1, 3000], "F", "", 1704067202],
+      ],
+    }),
+  );
+  init_analysis("pbs(ao3)", data, "en");
+  try {
+    const g = JSON.parse(report_session(0));
+    assert.deepEqual(g.singles, [0, 7000, null]);
+    assert.deepEqual(g.failed, [3000]);
+    assert.deepEqual(g.plus, [2]);
+    assert.deepEqual(JSON.parse(window_scrambles(data, g.id, 3, 2)), ["R", "F"]);
+    assert.throws(() => window_scrambles(data, g.id, 2, 3));
+  } finally {
+    clear_analysis();
+  }
+});
+
+test("reserve ranks for usable sessions in numeric ID order before filling gaps", () => {
+  const meta = { 1: {}, 2: { rank: 1 }, 3: { rank: 2 }, 4: { rank: 3 }, 10: { rank: 1 } };
+  const entries = Object.keys(meta).map((id) => [
+    `session${id}`,
+    id === "3" ? [] : id === "4" ? [null] : pair,
+  ]);
+  for (const order of [entries, entries.slice().reverse()]) {
+    const data = {
+      ...Object.fromEntries(order),
+      properties: { sessionData: JSON.stringify(meta) },
+    };
+    init_analysis("summary", Buffer.from(JSON.stringify(data)), "en");
+    try {
+      const groups = Array.from({ length: get_session_count() }, (_, i) =>
+        JSON.parse(report_session(i)),
+      );
+      assert.deepEqual(
+        groups.map((g) => [g.id, g.rank]),
+        [
+          [2, 1],
+          [1, 2],
+          [10, 3],
+        ],
+      );
+      assert.deepEqual(
+        JSON.parse(report_info())
+          .errors.filter((e) => e.code === "rank")
+          .map((e) => e.id),
+        [1, 10],
+      );
+    } finally {
+      clear_analysis();
+    }
+  }
+});
+
+test("calendar refresh matches Rust across DST with penalties, DNFs and trimmed averages", async () => {
+  const { localCalendar } = await import("../js/stats.js");
+  const previous = process.env.TZ;
+  try {
+    process.env.TZ = "America/New_York";
+    const rows = Array.from({ length: 45 }, (_, i) => [
+      [i % 14 === 0 ? -1 : i % 3 === 0 ? 2000 : 0, 10000 + i],
+      "",
+      "",
+      Date.parse("2025-03-09T04:00Z") / 1000 + i * 3600,
+    ]);
+    for (const dnf of [false, true]) {
+      start(
+        (dnf ? "dnfasok\n" : "") +
+          "recent(2025-03-08,2025-03-08)\nrecent(2025-03-09,2025-03-09)\nrecent(2025-03-09)\nrecent(2025-03-15)\nrecent(1)",
+        rows,
+      );
+      const group = JSON.parse(report_session(0));
+      clear_analysis();
+      const expected = structuredClone(group);
+      group.days = 0;
+      for (const section of group.sections.slice(0, -1)) section.summary = null;
+      localCalendar({ dnf, groups: [group] });
+      assert.equal(group.days, expected.days);
+      assert.equal(group.sections[1].summary.count, 23);
+      assert.deepEqual(
+        group.sections.map((s) => s.summary),
+        expected.sections.map((s) => s.summary),
+      );
+    }
+  } finally {
+    clear_analysis();
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  }
+});
+
+test("quartiles use exact valid scores, independent of bin size and displayed trends", () => {
+  const rows = [10000, 10100, 10200, 10300, 10400, 10500].map((ms, i) => [
+    [i === 5 ? 2000 : 0, ms],
+    "",
+    "",
+    1704067200 + i,
+  ]);
+  start("group(single,0)\ngroup(single,10000)\ngroup(mo3,500)\ngroup(ao3,500)", rows);
+  try {
+    const groups = JSON.parse(report_delta(0)).sections;
+    assert.deepEqual(
+      groups.map((g) => g.quartiles),
+      [
+        [10100, 10250, 10400],
+        [10100, 10250, 10400],
+        [10150, 10250, 10684],
+        [10150, 10250, 10350],
+      ],
+    );
+  } finally {
+    clear_analysis();
+  }
+  for (const [scores, expected] of [
+    [[0], [0, 0, 0]],
+    [
+      [0, 0, 1, 1],
+      [0, 1, 1],
+    ],
+    [
+      [4294967295, 4294967295],
+      [4294967295, 4294967295, 4294967295],
+    ],
+    [[], null],
+  ]) {
+    start("dnfasok\ngroup(single,500)", [
+      ...scores.map((v) => [[0, v], "", "", 1]),
+      [[-1, 1000], "", "", 2],
+    ]);
+    try {
+      assert.deepEqual(JSON.parse(report_session(0)).sections[0].quartiles, expected);
+    } finally {
+      clear_analysis();
+    }
+  }
+});
+
+test("older distribution-only reports recover quartiles offline with both DNF policies", async () => {
+  const { legacyQuartiles } = await import("../js/stats.js");
+  const rows = Array.from({ length: 60 }, (_, i) => [
+    [i % 9 === 0 ? -1 : 0, 10000 + ((i * 31) % 71)],
+    "",
+    "",
+    1,
+  ]);
+  for (const dnf of [false, true]) {
+    start(`${dnf ? "dnfasok\n" : ""}group(single,500)\ngroup(mo5,500)\ngroup(ao12,500)`, rows);
+    try {
+      const group = JSON.parse(report_session(0));
+      for (const s of group.sections) {
+        const expected = s.quartiles;
+        delete s.quartiles;
+        assert.deepEqual(legacyQuartiles(group, s, dnf), expected);
+      }
+    } finally {
+      clear_analysis();
+    }
   }
 });

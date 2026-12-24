@@ -43,7 +43,7 @@ impl HumanReadable for Milliseconds {
             let hours = t / HOUR;
             let mins = (t % HOUR) / MIN;
 
-            format!("{}:{}:{}", hours, mins, secs_and_millis)
+            format!("{}:{:02}:{}", hours, mins, secs_and_millis)
         }
     }
 }

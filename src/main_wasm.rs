@@ -4,7 +4,7 @@ use pulldown_cmark::{Options, Parser, html};
 use wasm_bindgen::prelude::*;
 
 use crate::options::AnalysisOption;
-use crate::parser::{parse_options_with_errors, parse_sessions_with_errors};
+use crate::parser::{parse_export, parse_options_with_errors};
 use crate::session::Session;
 
 thread_local! {
@@ -43,7 +43,8 @@ pub fn init_analysis(options_txt: &str, data_txt: &[u8], locale: &str) -> Result
     }
     rust_i18n::set_locale(locale);
 
-    let (options, mut errors) = parse_options_with_errors(options_txt);
+    let (options, errors) = parse_options_with_errors(options_txt);
+    let mut errors: Vec<_> = errors.into_iter().map(serde_json::Value::String).collect();
     let dnfasok = options.contains(&AnalysisOption::DnfAsOk);
     let valid = options
         .iter()
@@ -51,8 +52,12 @@ pub fn init_analysis(options_txt: &str, data_txt: &[u8], locale: &str) -> Result
     let data = std::str::from_utf8(data_txt)
         .map_err(|e| JsValue::from_str(&format!("Failed to parse data: {}", e)))?;
     let sessions = if valid {
-        let (sessions, diagnostics) = parse_sessions_with_errors(data);
-        errors.extend(diagnostics);
+        let (sessions, diagnostics) = parse_export(data);
+        errors.extend(
+            diagnostics
+                .into_iter()
+                .map(crate::parser::Diagnostic::value),
+        );
         sessions
     } else {
         Vec::new()
@@ -88,6 +93,28 @@ pub fn report_info() -> Result<String, JsValue> {
 /// Serialize one session at a time so the browser can yield between sessions.
 #[wasm_bindgen]
 pub fn report_session(n: usize) -> Result<String, JsValue> {
+    render_session(n, crate::report::session_report)
+}
+
+/// Return only requested sections when extending an existing report.
+#[wasm_bindgen]
+pub fn report_delta(n: usize) -> Result<String, JsValue> {
+    render_session(n, crate::report::session_delta)
+}
+
+/// Compute extra statistics only for the matching session on a full import.
+#[wasm_bindgen]
+pub fn report_extra(n: usize, options: &str) -> Result<String, JsValue> {
+    let extra = crate::parser::parse_options(options);
+    render_session(n, |session, _, dnf| {
+        crate::report::session_delta(session, &extra, dnf)
+    })
+}
+
+fn render_session(
+    n: usize,
+    render: impl FnOnce(&Session, &[AnalysisOption], bool) -> String,
+) -> Result<String, JsValue> {
     STATE.with(|cell| {
         let borrow = cell.borrow();
         let state = borrow
@@ -97,11 +124,7 @@ pub fn report_session(n: usize) -> Result<String, JsValue> {
             .sessions
             .get(n)
             .ok_or_else(|| JsValue::from_str("Invalid session index"))?;
-        Ok(crate::report::session_report(
-            session,
-            &state.options,
-            state.dnfasok,
-        ))
+        Ok(render(session, &state.options, state.dnfasok))
     })
 }
 
@@ -117,4 +140,22 @@ pub fn clear_analysis() {
 #[wasm_bindgen]
 pub fn get_session_count() -> usize {
     STATE.with(|cell| cell.borrow().as_ref().map_or(0, |s| s.sessions.len()))
+}
+
+/// Resolve a one-based PB window using exactly the same skipped rows as the report.
+#[wasm_bindgen]
+pub fn window_scrambles(
+    data: &[u8],
+    id: usize,
+    end: usize,
+    size: usize,
+) -> Result<String, JsValue> {
+    let input = std::str::from_utf8(data).map_err(|_| JsValue::from_str("Invalid UTF-8"))?;
+    let sessions = crate::parser::parse_sessions(input);
+    let rows = sessions
+        .iter()
+        .find(|s| s.id == id)
+        .and_then(|s| s.records().get(end.checked_sub(size)?..end))
+        .ok_or_else(|| JsValue::from_str("Invalid window"))?;
+    Ok(serde_json::Value::Array(rows.iter().map(|r| r.scramble().into()).collect()).to_string())
 }

@@ -1,6 +1,14 @@
 {
   "files": {
-    "includes": ["biome.json", "index.html", "js/**", "css/**", "tests/**/*.mjs", "tests/**/*.cjs"]
+    "includes": [
+      "biome.json",
+      "index.html",
+      "js/**",
+      "css/**",
+      "tools/**/*.mjs",
+      "tests/**/*.mjs",
+      "tests/**/*.cjs"
+    ]
   },
   "formatter": {
     "indentStyle": "space",

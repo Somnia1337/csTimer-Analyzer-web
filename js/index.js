@@ -1,23 +1,39 @@
-import { analyze, documentContent, download, loadModule } from "./analyze.js";
+import { analyze, documentContent, download, loadModule, measure, scrambles } from "./analyze.js";
 import { CONFIG } from "./constants.js";
-import { loadReport, readPreference, saveReport, writePreference } from "./db.js";
-import { addSeries, appearance, dlg, groups, help, importFile, info, modal } from "./dialogs.js";
+import { loadReport, readPreference, revisionOf, saveReport, writePreference } from "./db.js";
+import {
+  appearance,
+  confirmReplacement,
+  dlg,
+  groups,
+  help,
+  importFile,
+  info,
+  modal,
+  seriesDialog,
+} from "./dialogs.js";
 import { AppError, clearError, handleError } from "./error-handler.js";
+import { omitted, previewPath, revealScramble } from "./example.js";
 import { dictionary, locale, setLanguage, t } from "./locale.js";
 import { reportFragment } from "./report.js";
 import {
   filename,
   finishLoading,
   groupIndex,
+  importControls,
   jump,
   removeSeries,
   render,
   report,
   show,
   showLegacy,
+  total,
+  undoRemoval,
   viewAction,
 } from "./scripts.js";
-import { analysisOptions, defaults } from "./series.js";
+import { defaults } from "./series.js";
+import { beforeChange, moveRange, normalizeSnapshot } from "./state.js";
+import { localCalendar, singles } from "./stats.js";
 import { $, validateFile } from "./ui-manager.js";
 
 const { LOCALE_KEY, THEME_KEY } = CONFIG.STORAGE;
@@ -27,6 +43,8 @@ let theme = readPreference(THEME_KEY) || "dark";
 let source,
   example = false,
   restoring = true;
+let revision = 0,
+  task;
 let queue = Promise.resolve();
 
 function preference(key, value) {
@@ -46,83 +64,22 @@ system.onchange = () => {
 };
 
 // A local import must be able to overtake a slow example download.
-async function openExample(save = true) {
-  try {
-    const [blob] = await Promise.all([download("./example.txt"), loadModule()]);
-    if (restoring)
-      await run(new File([blob], "example.txt"), { sample: true, automatic: true, save });
-  } catch (error) {
-    if (restoring) {
-      finishLoading();
-      handleError(error);
-    }
-  }
+function openExample(save = true) {
+  return run(null, { sample: true, automatic: true, save });
 }
 
 async function restore() {
+  const began = performance.now();
   const saved = await loadReport();
+
   if (!restoring) return;
+  revision = revisionOf(saved);
   if (!saved) return openExample();
   if (saved.format === 1 || saved.format === 2) {
-    const data = saved.report;
-    if (
-      !Array.isArray(data?.groups) ||
-      !data.groups.length ||
-      !Array.isArray(data.errors) ||
-      !data.groups.every(
-        (group) =>
-          group?.summary?.count > 0 &&
-          typeof group.name === "string" &&
-          Array.isArray(group.sections),
-      )
-    ) {
-      throw new Error("Invalid report snapshot");
-    }
+    const data = localCalendar(normalizeSnapshot(saved.report));
     example = saved.example === true;
-    if (saved.format === 1) {
-      // Old reports did not store the requested interval. Preserve their displayed bins.
-      const charts = (kind) =>
-        data.groups[0].sections
-          .filter((s) => s.kind === kind)
-          .map((s) => (kind === "group" ? { key: s.key, interval: s.step } : { key: s.key }));
-      data.config = {
-        trend: charts("trend"),
-        pb: charts("pb"),
-        group: charts("group"),
-        dnf: data.dnf,
-      };
-    }
-    // Older reports only stored the displayed range, including a localized open end.
-    if (data.config && !("recent" in data.config)) {
-      data.config.recent = data.groups[0].sections
-        .filter((s) => s.kind === "recent")
-        .map(({ key }) => {
-          const [start, end] = key.split(" ~ ");
-          return { key: end?.includes("-") ? `${start},${end}` : start };
-        });
-    }
-    if (
-      !["trend", "group", "pb", "recent"].every(
-        (kind) =>
-          Array.isArray(data.config?.[kind]) &&
-          data.config[kind].every((item) =>
-            kind === "recent"
-              ? /^(?:[1-9]\d*|(?:[1-9]\d?|100)%|\d{4}-\d\d-\d\d(?:,\d{4}-\d\d-\d\d)?)$/.test(
-                  item.key,
-                )
-              : /^(single|(?:mo|ao)[1-9]\d*)$/.test(item.key) &&
-                (kind !== "group" || (Number.isSafeInteger(item.interval) && item.interval >= 0)),
-          ) &&
-          data.groups.every(
-            (group) =>
-              group.sections.filter((s) => s.kind === kind).length === data.config[kind].length,
-          ),
-      )
-    ) {
-      throw new Error("Invalid cached statistics");
-    }
-    show(data, saved.label);
-    if (saved.format === 1 && example) await openExample();
+    await publish(data, saved.label, { save: false });
+    measure("report.restore", { start: began });
     return;
   }
   // Versions through 0.15 saved Markdown reports as HTML, sometimes in Blob chunks.
@@ -153,37 +110,95 @@ restore().catch((error) => {
   }
 });
 
-async function saveCurrent() {
-  await saveReport({ format: 2, report, label: filename, example });
+async function persist(data, label, replace) {
+  try {
+    const began = performance.now();
+    const next = await saveReport(
+      { format: 2, report: data, label, example },
+      replace ? undefined : revision,
+    );
+    measure("report.save", { start: began });
+    if (next === null) return new AppError("conflict");
+    revision = next;
+  } catch (error) {
+    return new AppError("cacheError", error);
+  }
+  return null;
 }
 
-// Commit before replacing the tag row so an immediate reload sees the new list.
-async function remove(kind, index) {
+// Publish a complete view even when storage fails. A reload still sees the last commit.
+async function publish(data, label, { save = true, replace = false, ...view }) {
+  const failure = save ? await persist(data, label, replace) : null;
+  const began = performance.now();
+  show(data, label, view);
+  measure("report.render", { start: began });
+  if (failure) handleError(failure);
+}
+
+async function editSeries(kind, index) {
   $("main").ariaBusy = "true";
-  removeSeries(kind, index);
-  let failure;
   try {
-    await saveCurrent();
-  } catch (error) {
-    failure = new AppError("cacheError", error);
+    const edit = kind ? removeSeries(kind, index) : undoRemoval();
+    if (!edit) return;
+    const { data, ...view } = edit;
+    await publish(data, filename, { reset: false, ...view });
   } finally {
     $("main").ariaBusy = "false";
-    render();
-    if (failure) handleError(failure);
   }
 }
 
-function reanalyze(config, added) {
-  const params = { sample: example, reset: false, config, added };
-  if (source || example) return run(source, params);
-  // Restored reports contain computed series, not a copy of the original file.
+function pickFile(use) {
   const picker = document.createElement("input");
   picker.type = "file";
   picker.accept = ".txt";
   picker.onchange = () => {
-    if (picker.files.length) run(picker.files[0], params);
+    if (picker.files.length) use(picker.files[0]);
   };
   picker.click();
+}
+
+function reanalyze(config, change) {
+  const params = { sample: example, reset: false, config, change };
+  if (source || example) return run(source, params);
+  // Restored reports contain computed series, not a copy of the original file.
+  pickFile((file) => run(file, params));
+}
+
+function windowMoves(button, end) {
+  const slots = Array.from(dlg.querySelectorAll(".solve"));
+  const group = report.groups[groupIndex],
+    version = report.sourceId,
+    sample = example;
+  async function read(file) {
+    if (!button.isConnected) return;
+    button.disabled = true;
+    try {
+      if (!sample) validateFile(file);
+      const rows = await scrambles(
+        file ?? (await download(previewPath)),
+        sample,
+        version,
+        group.id,
+        end,
+        slots.length,
+      );
+      if (!button.isConnected) return;
+      rows.forEach((text, i) => {
+        const code = document.createElement("code");
+        slots[i].append(code);
+        if (sample && text === omitted) {
+          code.dataset.solve = end - slots.length + i + 1;
+          revealScramble(code, version, group);
+        } else code.textContent = text || "—";
+      });
+      button.remove();
+    } catch (error) {
+      button.disabled = false;
+      if (button.isConnected && dlg.open) handleError(error);
+    }
+  }
+  if (source || sample) read(source);
+  else pickFile(read);
 }
 
 function run(
@@ -194,38 +209,81 @@ function run(
     automatic = false,
     save = true,
     config = automatic ? defaults : (report?.config ?? defaults),
-    added,
+    change,
   } = {},
 ) {
-  const text = analysisOptions(config);
   restoring = false;
+  task?.abort();
+  const controller = new AbortController();
+  task = controller;
+  const { signal } = controller;
   queue = queue
     .then(async () => {
+      if (signal.aborted) return;
       clearError();
       const progress = $("toast");
       // A modal sits above all content outside it, including fixed status messages.
       if (dlg.open) dlg.append(progress);
-      progress.textContent = t("正在分析…", "Analyzing…");
-      progress.hidden = false;
+      const status = document.createElement("span"),
+        cancel = document.createElement("button");
+      const stop = () => controller.abort();
+      const inModal = dlg.open;
+      if (inModal) dlg.addEventListener("close", stop);
+      cancel.textContent = inModal
+        ? t("取消（关闭也会取消）", "Cancel (closing also cancels)")
+        : t("取消", "Cancel");
+      cancel.onclick = stop;
+      progress.replaceChildren(status, cancel);
+      const stage = (text) => {
+        signal.throwIfAborted();
+        if (inModal && !dlg.open) throw new DOMException("Closed", "AbortError");
+        status.textContent = text;
+      };
+      const timer = setTimeout(() => {
+        progress.hidden = false;
+      }, 180);
       $("main").ariaBusy = "true";
-      const controls = dlg.querySelectorAll("button:enabled:not([data-act=close]),input:enabled");
+      const controls = dlg.querySelectorAll(".inner button:enabled,.inner input:enabled");
       controls.forEach((el) => {
         el.disabled = true;
       });
       try {
-        const selected =
-          sample && !file ? new File([await download("./example.txt")], "example.txt") : file;
+        stage(t("读取文件", "Reading file"));
+        let selected = file;
+        if (sample && !file) {
+          const [blob] = await Promise.all([download(previewPath, signal), loadModule()]);
+          selected = new File([blob], "example.txt");
+        }
+        signal.throwIfAborted();
         validateFile(selected);
-        const result = await analyze(text, selected);
+        const result = await analyze(config, selected, sample, report, change, stage);
+        signal.throwIfAborted();
+        if (inModal && !dlg.open) return;
+        dlg.removeEventListener("close", stop);
+        if (
+          !reset &&
+          selected !== source &&
+          (!result.sourceId || result.sourceId !== report.sourceId)
+        ) {
+          clearTimeout(timer);
+          progress.hidden = true;
+          if (!dlg.open || !(await confirmReplacement(filename, report, selected, result))) return;
+        }
+        signal.throwIfAborted();
+        task = null;
+        document.body.append(progress);
+        status.textContent = t("保存报告", "Saving report");
+        cancel.hidden = true;
         source = selected;
         example = sample;
         if (!automatic) dlg.close();
-        result.config = structuredClone(config);
-        show(result, selected.name, reset, added);
+
+        await publish(result, selected.name, { save, replace: reset && !automatic, reset, change });
         if (reset) window.scrollTo(0, 0);
-        if (save)
-          await saveCurrent().catch((error) => handleError(new AppError("cacheError", error)));
       } finally {
+        clearTimeout(timer);
+        dlg.removeEventListener("close", stop);
+        if (task === controller) task = null;
         progress.hidden = true;
         document.body.append(progress);
         $("main").ariaBusy = "false";
@@ -236,7 +294,7 @@ function run(
     })
     .catch((error) => {
       finishLoading();
-      handleError(error);
+      if (!signal.aborted && error.name !== "AbortError") handleError(error);
     });
   return queue;
 }
@@ -269,6 +327,53 @@ async function docs(action) {
   }
 }
 
+function manageSeries(kind, index) {
+  const localRate = kind === "trend" && report.groups.every(singles);
+  seriesDialog(
+    kind,
+    report.config[kind],
+    {
+      rank: report.groups[groupIndex].rank,
+      name: report.groups[groupIndex].name,
+      summary: report.groups[groupIndex].summary,
+      localRate,
+      from: report.groups[groupIndex].from,
+      to: report.groups[groupIndex].to,
+    },
+    !source && !example,
+    (item, previous) => {
+      const config = report.config;
+      const entries = config[kind].slice();
+      if (previous) entries[entries.indexOf(previous)] = item;
+      else if (kind === "recent") entries.unshift(item);
+      else entries.push(item);
+      const next = { ...config, [kind]: entries },
+        change = { kind, item, previous };
+      if (item.key.startsWith("sr") && localRate) {
+        dlg.close();
+        queue = queue
+          .then(async () => {
+            $("main").ariaBusy = "true";
+            try {
+              await publish(
+                normalizeSnapshot({ ...beforeChange(report, change), config: next }),
+                filename,
+                {
+                  reset: false,
+                  change,
+                },
+              );
+            } finally {
+              $("main").ariaBusy = "false";
+            }
+          })
+          .catch(handleError);
+      } else reanalyze(next, change);
+    },
+    index,
+  );
+}
+
 document.addEventListener("click", (event) => {
   const button = event.target.closest("button[data-act]");
   if (!button) return;
@@ -281,10 +386,24 @@ document.addEventListener("click", (event) => {
   clearError();
   switch (act) {
     case "groups":
-      groups();
+      groups(
+        report.groups.map(({ rank, name, summary }) => ({ rank, name, summary })),
+        groupIndex,
+        total(),
+      );
       break;
     case "info":
-      info(!source && !example, reanalyze);
+      info(
+        {
+          filename,
+          count: report.groups.length,
+          solves: total(),
+          time: report.time,
+          config: report.config,
+        },
+        !source && !example,
+        reanalyze,
+      );
       break;
     case "help":
       help();
@@ -294,20 +413,30 @@ document.addEventListener("click", (event) => {
     case "feedback":
       docs(act);
       break;
-    case "add": {
-      const kind = button.dataset.kind;
-      addSeries(kind, !source && !example, (item) => {
-        const config = report.config;
-        reanalyze({ ...config, [kind]: [...config[kind], item] }, kind);
-      });
+    case "choose":
+      if (!button.matches(".stats .selected")) {
+        viewAction(act, id);
+        break;
+      }
+      manageSeries(button.dataset.kind, Number(id));
       break;
-    }
+    case "edit":
+      manageSeries(button.dataset.kind, Number(id));
+      break;
+    case "add":
+      manageSeries(button.dataset.kind);
+      break;
+    case "moves":
+      windowMoves(button, +id);
+      break;
+    case "undo":
     case "remove": {
-      queue = queue.then(() => remove(button.dataset.kind, Number(id))).catch(handleError);
+      if (dlg.open) dlg.close();
+      queue = queue.then(() => editSeries(button.dataset.kind, Number(id))).catch(handleError);
       break;
     }
     case "import":
-      importFile();
+      importFile(importControls());
       break;
     case "browse":
       input.click();
@@ -334,7 +463,14 @@ document.addEventListener("click", (event) => {
   }
 });
 document.addEventListener("keydown", (e) => {
-  if (!report || dlg.open || e.altKey || e.metaKey || e.ctrlKey || e.target.matches("input,canvas"))
+  if (
+    !report ||
+    dlg.open ||
+    e.altKey ||
+    e.metaKey ||
+    e.ctrlKey ||
+    e.target.closest("input,canvas,#cursor")
+  )
     return;
   if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
     e.preventDefault();
@@ -360,4 +496,80 @@ window.addEventListener("drop", (e) => {
   dropZone()?.classList.remove("drag");
   const file = e.dataTransfer.files[0];
   if (file) run(file);
+});
+
+function reorder(row, to) {
+  const from = Number(row.dataset.index);
+  if (from === to || !row.isConnected || $("main").ariaBusy === "true") return;
+  $("main").ariaBusy = "true";
+  queue = queue
+    .then(async () => {
+      try {
+        const data = moveRange(report, report.groups[groupIndex], from, to);
+        await publish(data, filename, { reset: false, moved: to });
+      } finally {
+        $("main").ariaBusy = "false";
+      }
+    })
+    .catch(handleError);
+}
+
+document.addEventListener("keydown", (e) => {
+  if (!e.target.closest(".grip") || !["ArrowUp", "ArrowDown"].includes(e.key)) return;
+  e.preventDefault();
+  const row = e.target.closest(".range"),
+    next = e.key === "ArrowUp" ? row.previousElementSibling : row.nextElementSibling;
+  if (next?.matches(".range")) reorder(row, Number(next.dataset.index));
+});
+
+document.addEventListener("pointerdown", (e) => {
+  const grip = e.target.closest(".grip");
+  if (!grip || !e.isPrimary || e.button !== 0 || $("main").ariaBusy === "true") return;
+  const row = grip.closest(".range"),
+    rows = Array.from(row.parentElement.querySelectorAll(".range"));
+  const id = e.pointerId;
+  let y = e.clientY,
+    target = row,
+    frame;
+  grip.setPointerCapture(id);
+  row.classList.add("dragging");
+  function update() {
+    if (!row.isConnected) return;
+    const next = rows.find((r) => y < r.getBoundingClientRect().bottom) ?? rows.at(-1);
+    if (next !== target) {
+      target.classList.remove("insertBefore", "insertAfter");
+      target = next;
+      if (target !== row)
+        target.classList.add(
+          rows.indexOf(target) < rows.indexOf(row) ? "insertBefore" : "insertAfter",
+        );
+    }
+    const speed = y < 50 ? -12 : y > innerHeight - 50 ? 12 : 0;
+    if (speed) {
+      window.scrollBy(0, speed);
+      frame = requestAnimationFrame(update);
+    }
+  }
+  function finish() {
+    cancelAnimationFrame(frame);
+    row.classList.remove("dragging");
+    target.classList.remove("insertBefore", "insertAfter");
+    document.removeEventListener("keydown", cancel);
+    grip.onpointermove = grip.onpointerup = grip.onlostpointercapture = null;
+    if (grip.hasPointerCapture(id)) grip.releasePointerCapture(id);
+  }
+  function cancel(event) {
+    if (event.key === "Escape") finish();
+  }
+  document.addEventListener("keydown", cancel);
+  grip.onpointermove = (event) => {
+    y = event.clientY;
+    cancelAnimationFrame(frame);
+    update();
+  };
+  grip.onlostpointercapture = finish;
+  grip.onpointerup = () => {
+    finish();
+    reorder(row, rows.indexOf(target));
+  };
 });

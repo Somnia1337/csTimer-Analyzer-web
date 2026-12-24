@@ -57,6 +57,58 @@ export function render_markdown(input) {
 }
 
 /**
+ * Return only requested sections when extending an existing report.
+ * @param {number} n
+ * @returns {string}
+ */
+export function report_delta(n) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ret = wasm.report_delta(n);
+        var ptr1 = ret[0];
+        var len1 = ret[1];
+        if (ret[3]) {
+            ptr1 = 0; len1 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred2_0 = ptr1;
+        deferred2_1 = len1;
+        return getStringFromWasm0(ptr1, len1);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * Compute extra statistics only for the matching session on a full import.
+ * @param {number} n
+ * @param {string} options
+ * @returns {string}
+ */
+export function report_extra(n, options) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const val2 = +n;
+        const ptr0 = passStringToWasm0(options, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.report_extra(val2, ptr0, len0);
+        var ptr3 = ret[0];
+        var len3 = ret[1];
+        if (ret[3]) {
+            ptr3 = 0; len3 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred4_0 = ptr3;
+        deferred4_1 = len3;
+        return getStringFromWasm0(ptr3, len3);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+    }
+}
+
+/**
  * Structured metadata for the interactive report, including parser diagnostics.
  * @returns {string}
  */
@@ -100,6 +152,38 @@ export function report_session(n) {
         return getStringFromWasm0(ptr1, len1);
     } finally {
         wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * Resolve a one-based PB window using exactly the same skipped rows as the report.
+ * @param {Uint8Array | number[]} data
+ * @param {number} id
+ * @param {number} end
+ * @param {number} size
+ * @returns {string}
+ */
+export function window_scrambles(data, id, end, size) {
+    let deferred6_0;
+    let deferred6_1;
+    try {
+        const val2 = +id;
+        const val3 = +end;
+        const val4 = +size;
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.window_scrambles(ptr0, len0, val2, val3, val4);
+        var ptr5 = ret[0];
+        var len5 = ret[1];
+        if (ret[3]) {
+            ptr5 = 0; len5 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred6_0 = ptr5;
+        deferred6_1 = len5;
+        return getStringFromWasm0(ptr5, len5);
+    } finally {
+        wasm.__wbindgen_free(deferred6_0, deferred6_1, 1);
     }
 }
 function __wbg_get_imports() {

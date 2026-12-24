@@ -4,6 +4,43 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.17.0] - 2026-12-24
+
+### Added
+
+- Edit a statistic or limit it to one session. Session-only statistics survive an import when both the displayed session number and name match.
+- Plot rolling success rates and inspect the median time of successful solves in each window. Trends includes the last 12 attempts by default.
+- Show the session mean or trimmed average in Trends. Mark the 25th, 50th and 75th percentiles in Distribution and show exact times on hover or tap.
+- Compare each Recent range with the preceding range by count, percentage or calendar dates. Drag ranges or use the arrow keys to reorder them.
+- Inspect the solves, trimmed times and scrambles behind an average PB and locate it in Trends.
+- Find a session by its displayed number (e.g. `#01`) and select it with the arrow keys and Enter.
+- Inspect missing averages, jump to the nearest practice day and open PB records from the chart.
+- Pin chart points, jump to a solve by number and use Home and End to reach the first and last visible points.
+- Enter exact slider values and undo the last removal in its original scope.
+- Show progress for long analyses and allow cancellation between sessions.
+
+### Changed
+
+- Replace the Recent tags with a list. Add ranges at the top and edit or compare them in place.
+- Keep the active tab visible on narrow screens and restore keyboard focus after editing statistics.
+- Show solve windows, PB origins and distribution bin boundaries in chart tooltips.
+- Compute only the requested statistic when the source, time zone and DNF setting match.
+- Draw long trends by pixel column and PB charts directly from the records.
+- Update the example, compress timestamps and load additional scrambles by session on demand. Run `just example` to regenerate the preview and scramble files.
+- Ask before replacing a restored report when the file or example has changed. Keep the selected session when its rank changes.
+- Show import diagnostics in the current language and identify skipped records by their position in the source session. Flag out-of-order timestamps without renumbering solves.
+- Add `report_delta()`, `report_extra()` and `window_scrambles()` to the wasm API. Entries in `report_info().errors` after JSON parsing can now be objects as well as strings.
+- Use fixed data for browser regression tests and check the public example separately.
+
+### Fixed
+
+- Missing or duplicate session ranks could displace valid ranks.
+- Practice days and date ranges could still reflect the previous time zone after a reload.
+- Very short, identical times could produce hundreds of axis labels.
+- The Rust library omitted the leading zero in minutes for times such as `1:00:00.000`.
+- Restoring reordered statistics could associate a label with the wrong data.
+- Editing statistics in an older tab could overwrite a newer report saved in another tab.
+
 ## [0.16.0] - 2026-12-19
 
 ### Changed

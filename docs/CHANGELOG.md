@@ -4,6 +4,30 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.18.0] - 2026-12-27
+
+### Added
+
+- Export selected sessions as a single, read-only HTML report. Open it offline to explore charts, inspect solves and compare Recent ranges. Choose whether to include dates, comments and scrambles.
+- Share the current Trends, Distribution or PB history chart as a PNG. Preview it at 16:9 (2560 × 1440) or 4:3 (2400 × 1800) and customize the theme, title, signature and visible details.
+- Keep a warning beside the filename when a report cannot be saved and offer a shortcut to export it.
+- Add a benchmark for large sessions and report estimated download sizes for both new and returning visitors.
+
+### Changed
+
+- Run analysis in a Web Worker so you can cancel during a large session and keep the previous report.
+- Allow file imports while the example loads. Keep the example if the file picker is dismissed.
+- Keep the add button visible while scrolling statistics on touchscreens and give the trend chart more room on small screens.
+- Use Tab to inspect distribution percentiles. Move focus to the first comment after changing pages.
+- Explain why Recent ranges above 50% always overlap and offer to edit the range. Single-range statistics still support up to 100%.
+- Use the earliest and latest recorded solves for the session span and date picker. Show dates and counts when a comparison includes nonconsecutive solve numbers. Preserve export order for solve numbers and PBs.
+- Support Rust’s `FromStr` for statistics, ranges and analysis options. Lock the development dependencies for formatting and browser tests.
+
+### Fixed
+
+- Window details and the nearest practice day could mark the solve following a DNF as another DNF. Show +2 penalties with the adjusted time.
+- Conflicting session keys such as `session1` and `session01` could prevent an import. Prefer the canonical key with valid records, recover an alias when needed and identify skipped keys in diagnostics.
+
 ## [0.17.0] - 2026-12-24
 
 ### Added

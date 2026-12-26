@@ -30,6 +30,8 @@ export function day(stamp) {
   return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000;
 }
 export function adjacent(group, key, dnf) {
+  const percent = key.endsWith("%") ? Number.parseInt(key, 10) : null;
+  if (percent > 50) return { overlap: true };
   const values = singles(group);
   if (!values) return null;
   const length = values.length;
@@ -45,7 +47,7 @@ export function adjacent(group, key, dnf) {
     size = end - split + 1;
     if (size < 1) return {};
   } else {
-    size = key.endsWith("%") ? Math.ceil((length * Number.parseInt(key, 10)) / 100) : Number(key);
+    size = percent ? Math.ceil((length * percent) / 100) : Number(key);
     if (2 * size > length) return { missing: 2 * size - length };
     end = length - 1;
     split = length - size;
@@ -65,10 +67,12 @@ export function adjacent(group, key, dnf) {
       if (at < start || at > stop) continue;
       first ??= i + 1;
       last = i + 1;
-      const date = byDate ? at : day(group.dates[i]);
-      days.add(date);
-      from = Math.min(from, date);
-      to = Math.max(to, date);
+      if (group.dates) {
+        const date = byDate ? at : day(group.dates[i]);
+        days.add(date);
+        from = Math.min(from, date);
+        to = Math.max(to, date);
+      }
       total++;
       if (values[i] != null) {
         valid.push(values[i]);
@@ -96,12 +100,11 @@ export function adjacent(group, key, dnf) {
   return { previous: segment(split - size, split - 1), current: segment(split, end) };
 }
 
-export function pbWindow(group, end, stat, dnf) {
+export function solveReader(group) {
   const values = singles(group);
   const failed = new Map(group.dnfs?.map((i, j) => [i, group.failed?.[j]]));
   const plus = new Set(group.plus);
-  const rows = Array.from({ length: stat.scale }, (_, i) => {
-    const number = end - stat.scale + i + 1;
+  return (number) => {
     const miss = failed.has(number) || values?.[number - 1] === null;
     return {
       number,
@@ -109,7 +112,12 @@ export function pbWindow(group, end, stat, dnf) {
       plus: plus.has(number),
       time: miss ? failed.get(number) : values?.[number - 1],
     };
-  });
+  };
+}
+
+export function pbWindow(group, end, stat, dnf) {
+  const read = solveReader(group);
+  const rows = Array.from({ length: stat.scale }, (_, i) => read(end - stat.scale + i + 1));
   // Match Rust's (is_dnf, milliseconds, index) order, including ties.
   if (stat.key.startsWith("ao") && rows.every((r) => r.time != null || (r.miss && !dnf))) {
     const sorted = rows
@@ -128,11 +136,23 @@ function mean(list) {
   return list.length ? Math.round(list.reduce((sum, v) => sum + v, 0) / list.length) : null;
 }
 
+export function dateBounds(dates, first = 0) {
+  let from = dates[first],
+    to = from,
+    outOfOrder = false;
+  for (let i = first + 1; i < dates.length; i++) {
+    from = Math.min(from, dates[i]);
+    to = Math.max(to, dates[i]);
+    if (dates[i] < dates[i - 1]) outOfOrder = true;
+  }
+  return { from, to, outOfOrder };
+}
+
 // Rebuild only calendar-dependent fields. No original file or Wasm download is needed.
 export function localCalendar(report) {
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   for (const group of report.groups) {
-    group.outOfOrder = group.dates.some((stamp, i, dates) => i > 0 && stamp < dates[i - 1]);
+    Object.assign(group, dateBounds(group.dates));
     if (report.zone === zone) continue;
     const dates = group.dates.map(day);
     group.days = new Set(dates).size;

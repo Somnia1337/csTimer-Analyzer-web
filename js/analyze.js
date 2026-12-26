@@ -1,21 +1,6 @@
-import init, {
-  clear_analysis,
-  get_session_count,
-  init_analysis,
-  render_markdown,
-  report_delta,
-  report_extra,
-  report_info,
-  report_session,
-  window_scrambles,
-} from "../pkg/cstimer_analyzer_web.js";
 import { AppError } from "./error-handler.js";
-import { expandPreview, omitted } from "./example.js";
-import { diagnostic, locale, t } from "./locale.js";
-import { reportFragment } from "./report.js";
-import { analysisOptions } from "./series.js";
-import { applies, beforeChange, mergeDelta, normalizeSnapshot, retained } from "./state.js";
-import { localCalendar } from "./stats.js";
+import { locale } from "./locale.js";
+import { beforeChange, mergeDelta } from "./state.js";
 
 export function measure(name, options) {
   performance.clearMeasures(name);
@@ -34,138 +19,86 @@ export async function download(path, signal) {
 
 export async function documentContent(path) {
   const file = await download(path);
-  await loadModule();
-  return reportFragment(render_markdown(await file.text()));
+  const { reportFragment } = await import("./report.js");
+  return reportFragment(await request({ operation: "markdown", file }));
 }
 
-export async function loadModule() {
-  try {
-    await init();
-  } catch (error) {
-    throw new AppError("loadError", error);
-  }
+export function scrambles(...args) {
+  return request({ operation: "scrambles", args });
 }
 
-async function readInput(file, sample) {
-  let data;
-  try {
-    data = new Uint8Array(await file.arrayBuffer());
-  } catch (error) {
-    throw new AppError("readError", error);
-  }
-  // Fingerprint the same bytes that go to Rust. Never store the original file.
-  let sourceId;
-  if (sample) {
-    const preview = JSON.parse(new TextDecoder().decode(data));
-    sourceId = preview.sampleVersion;
-    if (preview.deltaSeconds)
-      data = new TextEncoder().encode(JSON.stringify(expandPreview(preview)));
-    if (!sourceId) throw new AppError("networkError");
-  } else if (crypto.subtle) {
+// Each task owns its worker until completion. Only reuse an idle Wasm instance.
+let idle,
+  sequence = 0;
+function request(payload, signal, progress) {
+  signal?.throwIfAborted();
+  const id = ++sequence;
+  const worker =
+    idle ?? new Worker(new URL("./analysis-worker.js", import.meta.url), { type: "module" });
+  idle = null;
+  return new Promise((resolve, reject) => {
+    function finish(error, result) {
+      signal?.removeEventListener("abort", abort);
+      worker.onmessage = worker.onerror = worker.onmessageerror = null;
+      if (error || idle) worker.terminate();
+      else idle = worker;
+      if (error) reject(error);
+      else resolve(result);
+    }
+    const abort = () => finish(signal.reason);
+    signal?.addEventListener("abort", abort, { once: true });
+    worker.onerror = worker.onmessageerror = () => finish(new AppError("loadError"));
+    worker.onmessage = ({ data }) => {
+      if (data.id !== id) return;
+      if (data.error) return finish(new AppError(data.error));
+      if (data.text) {
+        try {
+          progress(data.text);
+        } catch (error) {
+          finish(error);
+        }
+        return;
+      }
+      if (progress) {
+        const offset = data.origin - performance.timeOrigin;
+        // Chromium deserializes worker arrays as holey. Repack the dense solve
+        // columns before IndexedDB serializes them again (see tools/benchmark.mjs).
+        for (const group of data.result.report.groups) {
+          if (group.dates) group.dates = group.dates.map((value) => value);
+          if (group.singles) group.singles = group.singles.map((value) => value);
+          for (const section of group.sections)
+            if (section.values) section.values = section.values.map((value) => value);
+        }
+        measure("report.transfer", { start: Math.max(0, offset + data.sent) });
+        for (const { name, startTime, duration, detail } of data.timings)
+          measure(name, { start: Math.max(0, offset + startTime), duration, detail });
+      }
+      finish(null, data.result);
+    };
     try {
-      const digest = await crypto.subtle.digest("SHA-256", data);
-      sourceId = Array.from(new Uint8Array(digest), (n) => n.toString(16).padStart(2, "0")).join(
-        "",
-      );
-    } catch {
-      // Without a fingerprint, ask before replacing a restored local report.
+      worker.postMessage({ ...payload, id, language: locale });
+    } catch (error) {
+      finish(error);
     }
-  }
-  return { sourceId, data };
+  });
 }
 
-export async function scrambles(file, sample, expected, id, end, size) {
-  const { sourceId, data } = await readInput(file, sample);
-  if (!sourceId || sourceId !== expected)
-    throw new AppError(
-      t("请重新选择原文件或重新分析。", "Select the original file or analyze again."),
-    );
-  await loadModule();
-  return JSON.parse(window_scrambles(data, id, end, size));
-}
-
-export async function analyze(config, file, sample, base, change, progress) {
-  const loading = performance.now();
-  await loadModule();
-  measure("report.module", { start: loading });
-  const start = performance.now();
-  const { sourceId, data } = await readInput(file, sample);
-  measure("report.read", { start });
-  progress(t("解析文件", "Parsing file"));
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const delta =
-    change &&
-    !change.item.key.startsWith("sr") &&
-    sourceId &&
-    base?.schema === 1 &&
-    base.sourceId === sourceId &&
-    base.zone === zone &&
-    base.dnf === config.dnf;
-  const options = analysisOptions(config, delta ? change : null);
-  const init = performance.now();
-  init_analysis(options, data, locale);
-  measure("report.init", { start: init });
-  try {
-    const count = get_session_count();
-    const { valid, errors, show, dnf } = JSON.parse(report_info());
-    if (!count) {
-      const message = valid
-        ? t("没有可用分组。", "No valid sessions.")
-        : t(
-            "分析中止，请至少启用一个分析选项。",
-            "Analysis aborted. Enable at least one analysis option.",
-          );
-      throw new AppError([message, ...errors.map(diagnostic)].join("\n"));
-    }
-    const report = { errors, show, dnf, sourceId, zone, schema: 1, config, groups: [] };
-    let wasm = 0,
-      parse = 0,
-      longest = 0;
-    // Yield by time budget, including in background tabs without animation frames.
-    let deadline = performance.now() + 12;
-    for (let i = 0; i < count; i++) {
-      if (delta && !applies(change.item, base.groups[i])) continue;
-      progress(t(`分析第 ${i + 1} / ${count} 组`, `Analyzing session ${i + 1} / ${count}`));
-      const began = performance.now();
-      const raw = delta ? report_delta(i) : report_session(i);
-      let parsed = performance.now();
-      wasm += parsed - began;
-      const group = JSON.parse(raw);
-      if (!delta) {
-        const extra = analysisOptions(config, null, group);
-        if (extra) {
-          const extraStart = performance.now();
-          parse += extraStart - parsed;
-          const local = report_extra(i, extra);
-          parsed = performance.now();
-          wasm += parsed - extraStart;
-          group.sections.push(...JSON.parse(local).sections);
-        }
-      }
-      parse += performance.now() - parsed;
-      longest = Math.max(longest, performance.now() - began);
-      if (sample) {
-        for (const section of group.sections) {
-          if (section.kind === "pb")
-            for (const row of section.rows) if (row.scr === omitted) row.scr = null;
-        }
-      }
-      report.groups.push(group);
-      if (performance.now() >= deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        deadline = performance.now() + 12;
-      }
-    }
-    report.time = Math.round(performance.now() - start);
-    measure(delta ? "report.delta" : "report.full", {
-      start,
-      detail: { wasm, parse, longest },
-    });
-    if (delta)
-      return mergeDelta(beforeChange(base, change), report, config, change.kind, change.item);
-    report.config = retained(config, report.groups);
-    return localCalendar(normalizeSnapshot(report));
-  } finally {
-    clear_analysis();
-  }
+export async function analyze(config, file, sample, base, change, progress, signal) {
+  // A delta needs scope identities, never the existing solve vectors.
+  const previous = change &&
+    base && {
+      schema: base.schema,
+      sourceId: base.sourceId,
+      zone: base.zone,
+      dnf: base.dnf,
+      groups: base.groups.map(({ name, rank }) => ({ name, rank })),
+    };
+  const { delta, report } = await request(
+    { operation: "analyze", config, file, sample, base: previous, change },
+    signal,
+    progress,
+  );
+  return delta
+    ? mergeDelta(beforeChange(base, change), report, config, change.kind, change.item)
+    : report;
 }

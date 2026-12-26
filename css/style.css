@@ -280,6 +280,23 @@ summary svg {
 .tool small {
   font-size: 13px;
 }
+.sampleName {
+  font-weight: inherit;
+}
+.sampleImport,
+.mobileAxis {
+  display: none;
+}
+#saveStatus {
+  color: var(--danger);
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.context .textbtn {
+  color: var(--accent);
+  padding: 0 4px;
+  min-height: 30px;
+}
 .context {
   margin: 56px 0 10px;
   font-size: 13px;
@@ -879,8 +896,19 @@ details[open] summary svg {
     width: 19px;
     height: 19px;
   }
+  .context:has(.sampleImport) span::before {
+    display: none;
+  }
+  .sampleName {
+    display: none;
+  }
+  .sampleImport {
+    display: block;
+    font-weight: 500;
+    color: var(--accent);
+  }
   .context {
-    margin: 31px 0 10px;
+    margin: 21px 0 8px;
     gap: 8px;
     font-size: 12px;
   }
@@ -952,6 +980,40 @@ details[open] summary svg {
   }
   .caption {
     font-size: 12px;
+  }
+  .trendHead {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 4px;
+    align-items: center;
+    padding: 10px 0 4px;
+  }
+  .trendHead .toolbar,
+  .trendHead .caption {
+    display: contents;
+  }
+  .trendHead .stats {
+    grid-column: 1 / -1;
+  }
+  .trendHead .toolbar > .series:not(.stats) {
+    grid-row: 2;
+    grid-column: 2;
+    justify-content: flex-end;
+    gap: 1px;
+  }
+  .trendHead [data-act="range"] {
+    font-size: 12px;
+    padding: 4px 6px;
+  }
+  .trendHead .caption > span:last-child {
+    display: none;
+  }
+  .trendHead .caption > span:first-child {
+    grid-area: 2 / 1;
+    white-space: nowrap;
+  }
+  .mobileAxis {
+    display: inline;
   }
   .chart canvas {
     height: 225px;
@@ -1288,21 +1350,34 @@ main[aria-busy="true"] :where(button) {
     pointer-events: none;
   }
 }
+.statStrip {
+  display: contents;
+}
 @media (hover: none), (pointer: coarse) {
   .stats {
-    gap: 12px;
-    row-gap: 16px;
+    max-width: 100%;
+    min-width: 0;
+    flex-wrap: nowrap;
+    gap: 5px;
   }
   .stats .remove {
-    width: 20px;
-    height: 20px;
-    right: -9px;
-    top: -9px;
+    display: none;
   }
-  .stats .remove::before {
-    content: "";
-    position: absolute;
-    inset: -3px;
+  .stats .add {
+    flex: none;
+  }
+  .statStrip {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    gap: 3px;
+    white-space: nowrap;
+    padding: 5px;
+  }
+  .statStrip .num {
+    padding-inline: 7px;
   }
 }
 .types,
@@ -1467,9 +1542,6 @@ main[aria-busy="true"] :where(button) {
   .explain {
     gap: 6px 12px;
   }
-  .stats {
-    column-gap: 10px;
-  }
   .confirm .primary {
     padding: 9px 13px;
   }
@@ -1498,6 +1570,23 @@ main[aria-busy="true"] :where(button) {
   width: 1px;
   height: 1px;
   overflow: hidden;
+}
+#quartiles {
+  margin-top: 10px;
+  justify-content: center;
+}
+#quartiles button {
+  font-size: 12px;
+  gap: 5px;
+  padding: 4px 6px;
+}
+#quartiles .num {
+  font: 13px var(--mono);
+  color: var(--guide);
+}
+#quartiles [aria-pressed="true"] {
+  background: var(--panel);
+  color: var(--text);
 }
 #cursor {
   justify-content: center;

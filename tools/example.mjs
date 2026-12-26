@@ -117,16 +117,21 @@ const files = [
   "assets/favicon.svg",
   ...["js", "pkg"].flatMap((dir) =>
     readdirSync(dir)
-      .filter((f) => f.endsWith(".js"))
+      // Markdown and legacy HTML, like js/export/, load only on demand.
+      .filter((f) => f.endsWith(".js") && f !== "report.js")
       .map((f) => `${dir}/${f}`),
   ),
 ];
-const base = files.reduce((n, file) => n + bytes(readFileSync(file)), 0);
+const size = (files) => files.reduce((n, file) => n + bytes(readFileSync(file)), 0);
+const base = size(files);
+const restored = size(
+  files.filter((file) => file !== "js/analysis-worker.js" && !file.startsWith("pkg/")),
+);
 const wasm = bytes(readFileSync("pkg/cstimer_analyzer_web_bg.wasm"));
 const cold = base + wasm + bytes(light);
 const details = Array.from(outputs.values()).reduce((n, text) => n + bytes(text), 0);
 console.log("Estimated response bodies in bytes (gzip 5, files below 1 KiB uncompressed)", {
-  restored: base,
+  restored,
   wasm,
   original: bytes(original),
   preview: bytes(light),

@@ -5,7 +5,9 @@ const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("node:path");
 
-const { readFileSync } = require("node:fs");
+const { readFileSync, writeFileSync, mkdtempSync, unlinkSync, rmdirSync } = require("node:fs");
+const { tmpdir } = require("node:os");
+const { pathToFileURL } = require("node:url");
 const root = path.resolve(__dirname, "..");
 const origin = "http://127.0.0.1:41921/";
 let browser;
@@ -113,7 +115,7 @@ test("denied preferences and a stalled database cannot block analysis", async (t
   });
   await analyze(page);
   await page.waitForSelector(".metrics");
-  assert.ok(await page.isVisible("#error-message"));
+  assert.ok(await page.isVisible("#saveStatus"));
   await page.keyboard.press("Escape");
   await page.click('[data-act="lang"]');
   await page.waitForFunction(() => document.title === "csTimer Analyzer");
@@ -125,6 +127,7 @@ test("aborted writes and quota errors keep the view and previous snapshot", asyn
   await page.evaluate(() => {
     const put = IDBObjectStore.prototype.put;
     IDBObjectStore.prototype.put = function (...args) {
+      IDBObjectStore.prototype.put = put;
       const request = put.apply(this, args);
       request.addEventListener("success", () => this.transaction.abort());
       return request;
@@ -132,7 +135,9 @@ test("aborted writes and quota errors keep the view and previous snapshot", asyn
   });
   await analyze(page, "abort.txt", 2);
   assert.match(await page.innerText(".context"), /2 个分组/);
-  assert.ok(await page.isVisible("#error-message"));
+  assert.ok(await page.isVisible("#saveStatus"));
+  await analyze(page);
+  assert.equal(await page.locator("#saveStatus").count(), 0);
   await page.evaluate(() => {
     IDBObjectStore.prototype.put = () => {
       throw new DOMException("quota", "QuotaExceededError");
@@ -140,11 +145,20 @@ test("aborted writes and quota errors keep the view and previous snapshot", asyn
   });
   await analyze(page, "quota.txt", 3);
   assert.match(await page.innerText(".context"), /3 个分组/);
-  assert.ok(await page.isVisible("#error-message"));
+  assert.ok(await page.isVisible("#saveStatus"));
+  await page.click("[data-id=group]");
+  await page.click("[data-act=next]");
+  await page.click("[data-act=lang]");
+  assert.match(await page.innerText("#saveStatus"), /not saved/);
+  await page.click("#saveStatus [data-act=export]");
+  await page.waitForSelector("#exportForm");
+  assert.match((await downloadExport(page)).toString(), /id="snapshot"/);
+  await page.click("[data-act=lang]");
   await page.reload();
   await page.waitForSelector(".metrics");
   assert.equal(await page.innerText("#file2-label"), "ok.txt");
   assert.match(await page.innerText(".context"), /1 个分组/);
+  assert.equal(await page.locator("#saveStatus").count(), 0);
 });
 
 test("a UTF-8 import error clears when opening the changelog", async (t) => {
@@ -414,33 +428,68 @@ test("local reanalysis applies saved options and treats names and comments as te
   assert.equal(await page.innerText(".stats .selected"), "mo12");
 });
 
-test("a delayed automatic example never replaces an imported report", async (t) => {
+test("a slow automatic example allows touch import and never replaces a local example.txt", async (t) => {
+  const context = await browser.newContext({
+    hasTouch: true,
+    isMobile: true,
+    viewport: { width: 375, height: 812 },
+  });
+  t.after(() => context.close());
+  let requested;
+  const page = await openPage(
+    t,
+    null,
+    (p) => {
+      requested = p.waitForRequest("**/preview.json");
+      return p.route("**/preview.json", async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, 5000));
+        await route.fallback();
+      });
+    },
+    { context },
+  );
+  const request = await requested;
+  await page.tap("header [data-act=import]");
+  const chooser = page.waitForEvent("filechooser");
+  await page.tap("dialog [data-act=browse]");
+  const aborted = page.waitForEvent("requestfailed", (r) => r === request);
+  await (await chooser).setFiles({
+    name: "example.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from(JSON.stringify({ session1: [[[0, 12345], "U", "", 1704067200]] })),
+  });
+  await aborted;
+  for (let i = 0; i < 2; i++) {
+    if (i) await page.reload();
+    await page.waitForSelector("canvas");
+    assert.equal(await page.innerText("#file2-label"), "example.txt");
+    assert.match(await page.innerText(".metrics"), /12\.345/);
+    assert.equal(await page.locator(".sampleImport").count(), 0);
+  }
+});
+
+test("cancelling a file picker leaves the automatic example running", async (t) => {
   let release;
   const gate = new Promise((resolve) => {
     release = resolve;
   });
-  let requested;
-  const page = await openPage(t, null, (page) => {
-    requested = page.waitForRequest("**/assets/example/preview.json");
-    return page.route("**/assets/example/preview.json", async (route) => {
+  const page = await openPage(t, null, (p) =>
+    p.route("**/preview.json", async (route) => {
       await gate;
       await route.fallback();
-    });
-  });
-  const request = await requested;
-  const aborted = page.waitForEvent("requestfailed", (r) => r === request);
-  await analyze(page, "local.txt");
-  release();
-  await aborted;
-  assert.equal(await page.innerText("#file2-label"), "local.txt");
-  await page.reload();
-  await page.waitForSelector("canvas");
-  assert.equal(await page.innerText("#file2-label"), "local.txt");
-  assert.ok(
-    !(await page.evaluate(() =>
-      performance.getEntriesByType("resource").some((r) => r.name.endsWith("preview.json")),
-    )),
+    }),
   );
+  await page.waitForSelector("main[aria-busy=true]");
+  await page.click("header [data-act=import]");
+  const chooser = page.waitForEvent("filechooser");
+  await page.click("dialog [data-act=browse]");
+  await chooser;
+  await page.dispatchEvent("#file2", "cancel");
+  release();
+  await page.waitForSelector("canvas");
+  assert.ok(await page.isHidden("dialog"));
+  assert.equal(await page.innerText("#file2-label"), "example.txt");
+  assert.match(await page.innerText(".context"), /707/);
 });
 
 test("a legacy example is reanalyzed, local images keep a reimport action", async (t) => {
@@ -479,6 +528,7 @@ test("a failed cache read shows the demo without overwriting the previous report
   await page.reload();
   await page.waitForSelector("canvas");
   assert.equal(await page.innerText("#file2-label"), "example.txt");
+  assert.match(await page.innerText("#saveStatus"), /仅在本页/);
   await page.reload();
   await page.waitForSelector(".metrics");
   assert.equal(await page.innerText("#file2-label"), "personal.txt");
@@ -849,7 +899,7 @@ test("stale tab edits cannot replace a newer report and can load it", async (t) 
   const context = await browser.newContext();
   t.after(() => context.close());
   const a = await openPage(t, null, null, { context });
-  await analyze(a, "first.txt");
+  await analyze(a, "first.txt", 2);
   const b = await openPage(t, null, null, { context });
   await analyze(b, "second.txt", 2);
   await a.locator(".stats .stat").first().hover();
@@ -860,9 +910,14 @@ test("stale tab edits cannot replace a newer report and can load it", async (t) 
   await b.reload();
   await b.waitForSelector(".stats");
   assert.equal(await b.innerText("#file2-label"), "second.txt");
-  await a.getByText("载入最新报告").click();
+  await a.click("[data-id=group]");
+  await a.click("[data-act=next]");
+  await a.click("[data-act=lang]");
+  assert.match(await a.innerText("#saveStatus"), /Another tab/);
+  await a.getByText("Load latest report").click();
   await a.waitForSelector(".stats");
   assert.equal(await a.innerText("#file2-label"), "second.txt");
+  assert.equal(await a.locator("#saveStatus").count(), 0);
   await Promise.all(
     [a, b].map(async (p) => {
       await p.locator(".stats .stat").first().hover();
@@ -871,8 +926,8 @@ test("stale tab edits cannot replace a newer report and can load it", async (t) 
     }),
   );
   assert.equal(
-    (await a.locator("#error-message button").count()) +
-      (await b.locator("#error-message button").count()),
+    (await a.locator("#saveStatus button").count()) +
+      (await b.locator("#saveStatus button").count()),
     1,
   );
 });
@@ -902,7 +957,7 @@ test("pending automatic example cannot overwrite an explicit import in a differe
   const b = await openPage(t, null, null, { context });
   await analyze(b, "winner.txt");
   release();
-  await a.waitForSelector("#error-message button");
+  await a.waitForSelector("#saveStatus button");
   await a.reload();
   await a.waitForSelector(".stats");
   assert.equal(await a.innerText("#file2-label"), "winner.txt");
@@ -1376,57 +1431,57 @@ test("undo restores all sessions without a source and is invalidated by an impor
   assert.ok(await p.isHidden(".undo"));
 });
 
-test("cancel at a group boundary keeps the displayed and saved reports", async (t) => {
+test("cancel interrupts a single large session without publishing or changing the revision", async (t) => {
   const p = await openPage(t);
   await analyze(p, "prior.txt");
-  await p.evaluate(() => {
-    // Force the time budget to expire, then pause at the first cooperative yield.
-    // No CPU spin or dependence on how quickly the remaining sessions run.
-    const now = performance.now.bind(performance),
-      schedule = window.setTimeout;
-    let elapsed = 0;
-    performance.now = () => {
-      elapsed += 16;
-      return now() + elapsed;
-    };
-    window.setTimeout = (fn, ms, ...args) => {
-      if (ms !== 0 || !document.querySelector("#toast").textContent.includes("100 组"))
-        return schedule(fn, ms, ...args);
-      window.setTimeout = schedule;
-      performance.now = now;
-      window.resumeAnalysis = fn;
-    };
+  const snapshot = () => p.evaluate(async () => (await import("./js/db.js")).loadReport());
+  const before = await snapshot();
+  const elapsed = await p.evaluate(async () => {
+    const files = new DataTransfer();
+    const record = '[[0,12000],"U","",1704067200]';
+    files.items.add(
+      new File(['{"session1":[', `${record},`.repeat(249999), record, "]}"], "slow.txt"),
+    );
+    document.querySelector("#file2").files = files.files;
+    const toast = document.querySelector("#toast");
+    let clicked;
+    const observer = new MutationObserver(() => {
+      if (toast.hidden || !toast.textContent.includes("分析第 1 / 1 组")) return;
+      observer.disconnect();
+      clicked = performance.now();
+      toast.querySelector("button").click();
+    });
+    observer.observe(toast, { subtree: true, childList: true });
+    await window.run();
+    observer.disconnect();
+    if (clicked == null || document.querySelector("main").ariaBusy !== "false" || !toast.hidden)
+      throw Error("Cancel unavailable");
+    return performance.now() - clicked;
   });
-  const pending = analyze(p, "slow.txt", 100);
-  await p.waitForSelector("#toast button");
-  assert.match(await p.innerText("#toast"), /分析第 .*100 组/);
-  await p.click("#toast button");
-  await p.evaluate(() => window.resumeAnalysis());
-  await pending;
+  t.diagnostic(`Cancel to idle: ${elapsed.toFixed(1)} ms`);
+  assert.ok(elapsed < 100);
   assert.equal(await p.innerText("#file2-label"), "prior.txt");
+  assert.deepEqual(await snapshot(), before);
+  await analyze(p, "retry.txt");
+  assert.equal(await p.innerText("#file2-label"), "retry.txt");
   await p.reload();
   await p.waitForSelector("canvas");
-  assert.equal(await p.innerText("#file2-label"), "prior.txt");
+  assert.equal(await p.innerText("#file2-label"), "retry.txt");
 });
 
-test("closing a slow analysis dialog cancels before publishing", async (t) => {
+test("closing a slow analysis dialog terminates its worker before publishing", async (t) => {
   const p = await openPage(t);
-  await p.evaluate(() => {
-    const read = File.prototype.arrayBuffer;
-    File.prototype.arrayBuffer = async function () {
-      await new Promise((resolve) => {
-        window.finishRead = resolve;
-      });
-      return read.call(this);
-    };
+  const [worker] = p.workers();
+  await worker.evaluate(() => {
+    File.prototype.arrayBuffer = () => new Promise(() => {});
   });
   await p.click(".stats .add");
   await p.click("#statForm [type=submit]");
   await p.waitForSelector("dialog #toast button");
   assert.match(await p.innerText("#toast"), /读取文件/);
+  const closed = worker.waitForEvent("close", { timeout: 3000 });
   await p.keyboard.press("Escape");
-  await p.waitForSelector("dialog", { state: "hidden" });
-  await p.evaluate(() => window.finishRead());
+  await closed;
   await p.waitForSelector("main[aria-busy=false]");
   assert.equal(await p.locator(".stat").count(), 4);
   await p.reload();
@@ -1444,7 +1499,7 @@ test("undo in another tab cannot overwrite a newer saved report", async (t) => {
   const b = await openPage(t, null, null, { context });
   await analyze(b, "newer.txt");
   await a.click("[data-act=undo]");
-  await a.waitForSelector("#error-message button");
+  await a.waitForSelector("#saveStatus button");
   assert.equal(await a.locator(".stat").count(), 4);
   await a.reload();
   await a.waitForSelector(".metrics");
@@ -1860,6 +1915,19 @@ test("one bar has three independent percentile targets, including after reload",
       tip,
     );
   }
+  await canvas.focus();
+  for (const [i, time] of ["10.025", "10.175", "10.350"].entries()) {
+    await p.keyboard.press("Tab");
+    const button = p.locator("#quartiles button").nth(i);
+    assert.ok(await button.evaluate((el) => el === document.activeElement));
+    assert.equal(await button.getAttribute("aria-pressed"), "true");
+    assert.equal(await button.textContent(), `P${25 * (i + 1)} ${time}`);
+    assert.ok((await p.innerText("#tip")).includes(time));
+    assert.ok((await p.innerText("#reading")).includes(time));
+    assert.equal(await p.getAttribute("#cursor", "data-mark"), String(25 * (i + 1)));
+  }
+  await p.keyboard.press("Escape");
+  assert.equal(await p.locator("#quartiles [aria-pressed=true]").count(), 0);
   await canvas.press("Home");
   assert.match(await p.innerText("#tip"), /4 \/ 4/);
   await canvas.press("Escape");
@@ -1982,10 +2050,16 @@ test("comment pagination, text and scramble search keep the original solve numbe
     next = p.locator('.pager [data-id="1"]');
   assert.equal(await p.innerText("#results"), "31 条注释");
   assert.ok(await prev.isDisabled());
+  assert.equal(await prev.getAttribute("aria-label"), "上一页");
+  assert.equal(await next.getAttribute("aria-label"), "下一页");
   for (const end of [31, 16, 1]) {
     const expected = Array.from({ length: Math.min(end, 15) }, (_, i) => `#${end - i}`);
     assert.deepEqual(await numbers(), expected);
-    if (end > 1) await next.click();
+    if (end === 16) {
+      assert.equal(await p.innerText("#notes summary:focus small"), "#16");
+      assert.equal(await p.innerText("#pageStatus"), "第 2 页，共 3 页");
+    }
+    if (end > 1) await next.press("Enter");
   }
   assert.ok(await next.isDisabled());
   await prev.click();
@@ -2002,6 +2076,12 @@ test("comment pagination, text and scramble search keep the original solve numbe
   assert.match(await p.innerText("#notes .empty"), /没有匹配/);
   await p.fill("#searchNotes", "");
   assert.equal(await p.innerText(".pager span"), "1 / 3");
+  await p.click("[data-act=lang]");
+  assert.equal(await prev.getAttribute("aria-label"), "Previous page");
+  assert.equal(await next.getAttribute("aria-label"), "Next page");
+  await next.press("Enter");
+  assert.equal(await p.innerText("#pageStatus"), "Page 2 of 3");
+  await p.click("[data-act=lang]");
   await p.click("[data-act=next]");
   assert.match(await p.innerText("#panel .empty"), /没有注释/);
 });
@@ -2196,4 +2276,415 @@ test("Escape cancels a Recent drag without saving or collapsing open comparisons
     "true",
   );
   assert.match(await rows.nth(1).locator(".adjacent").innerText(), /#451–500/);
+});
+
+async function downloadExport(page) {
+  const [download] = await Promise.all([page.waitForEvent("download"), page.click("#saveExport")]);
+  return readFileSync(await download.path());
+}
+
+test("HTML export opens from disk offline and strips private fields before serialization", async (t) => {
+  const page = await openPage(t);
+  const sample = fixture();
+  const meta = JSON.parse(sample.properties.sessionData);
+  meta[1].name = "A</script><script>window.injected=true</script>";
+  meta[2].name = "Unselected session";
+  sample.properties.sessionData = JSON.stringify(meta);
+  sample.session1[0][1] = "secret scramble";
+  sample.session1[0][2] = "secret comment";
+  await page.setInputFiles("#file2", {
+    name: "private-source.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from(JSON.stringify(sample)),
+  });
+  await page.getByText("private-source.txt").waitFor();
+  await page.click("[data-act=export]");
+  await page.uncheck("[name=dates]");
+  const file = await downloadExport(page);
+  assert.doesNotMatch(
+    file.toString(),
+    /Unselected session|private-source|secret |"dates":|"at":|2025-12-31|<script>window.injected/,
+  );
+  const errors = [];
+  const offline = await openOffline(t, file, errors);
+  assert.equal(await offline.innerText("h1"), meta[1].name);
+  assert.equal(await offline.evaluate(() => window.injected), undefined);
+  assert.equal(await offline.isVisible("[data-act=add]"), false);
+  await offline.press("#canvas", "End");
+  assert.match(await offline.innerText("#tip"), /#500/);
+  await offline.click("[data-id=group]");
+  await offline.press("#canvas", "Home");
+  assert.match(await offline.innerText("#tip"), /有效/);
+  await offline.click("[data-id=recent]");
+  await offline.locator("[data-act=adjacent]").first().click();
+  assert.match(await offline.innerText(".adjacent >> nth=0"), /P90/);
+  await offline.click("[data-act=lang]");
+  await offline.click("[data-id=pb]");
+  await offline.click(".stats [data-id='1']");
+  await offline.locator("details summary").first().click();
+  await offline.locator("[data-act=window]").first().click();
+  await offline.waitForSelector(".solve");
+  assert.deepEqual(errors, []);
+});
+
+test("HTML selection and optional comments and scrambles are embedded without editing the report", async (t) => {
+  const page = await openPage(t);
+  await page.click("[data-act=export]");
+  await page.uncheck("[name=session][value='0']");
+  assert.ok(await page.isDisabled("#saveExport"));
+  await page.click("#allGroups");
+  await page.check("[name=notes]");
+  await page.check("[name=moves]");
+  const html = (await downloadExport(page)).toString();
+  const data = JSON.parse(html.match(/id="snapshot">(.+?)<\/script>/s)[1]);
+  assert.equal(data.groups.length, 6);
+  const row = data.groups[0].sections.find((s) => s.kind === "notes").rows[0];
+  assert.equal(row.msg, "note");
+  assert.equal(row.scr, "U");
+  assert.equal(row.at, data.groups[0].dates[0]);
+  assert.equal(await page.locator("#nav [data-id=notes] small").innerText(), "16");
+});
+
+test("PNG export preserves pin, uses selected dimensions, and leaves the interactive canvas intact", async (t) => {
+  const page = await openPage(t);
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.click(".stats [data-id='0']");
+  await page.press("#canvas", "End");
+  const original = await page.locator("#canvas").evaluate((c) => c.toDataURL());
+  await page.click("[data-act=export]");
+  await page.click("#pngMode");
+  assert.ok(await page.isChecked("[name=pin]"));
+  assert.deepEqual(await page.locator("[name=ratio] option").allTextContents(), [
+    "16:9 · 2560 × 1440",
+    "4:3 · 2400 × 1800",
+  ]);
+  assert.deepEqual(await page.locator("[name=palette] option").allTextContents(), [
+    "暗色",
+    "亮色",
+    "深海",
+    "森林",
+    "紫藤",
+  ]);
+  const labels = async () => page.evaluate(() => window.drawnLabels);
+  await page.evaluate(() => {
+    window.drawnLabels = [];
+    const ctx = document.querySelector("#preview").getContext("2d");
+    const draw = ctx.fillText.bind(ctx);
+    ctx.fillText = (...args) => {
+      window.drawnLabels.push(args[0]);
+      draw(...args);
+    };
+  });
+  await page.fill("[name=title]", "PB!");
+  assert.match((await labels()).join(" "), /全组平均用时/);
+  await page.evaluate(() => {
+    window.drawnLabels = [];
+  });
+  await page.uncheck("[name=guides]");
+  assert.doesNotMatch((await labels()).join(" "), /全组平均用时|20\d\d\.\d\d\.\d\d/);
+  assert.match((await labels()).join(" "), /#500/);
+  await page.selectOption("[name=palette]", "2");
+  await page.fill("[name=signature]", "署名 · Alice");
+  assert.ok((await labels()).includes("署名 · Alice"));
+  await page.evaluate(() => {
+    window.drawnLabels = [];
+  });
+  await page.uncheck("[name=brand]");
+  assert.ok(await page.isDisabled("[name=signature]"));
+  assert.ok(!(await labels()).includes("署名 · Alice"));
+  await page.check("[name=brand]");
+  assert.ok((await labels()).includes("署名 · Alice"));
+  await page.selectOption("[name=ratio]", "4:3");
+  assert.ok(await page.locator("dialog").evaluate((d) => d.scrollWidth <= d.clientWidth));
+  const png = await downloadExport(page);
+  assert.equal(png.toString("ascii", 1, 4), "PNG");
+  assert.equal(png.readUInt32BE(16), 2400);
+  assert.equal(png.readUInt32BE(20), 1800);
+  assert.equal(await page.locator("#canvas").evaluate((c) => c.toDataURL()), original);
+  for (const tab of ["group", "pb", "recent"]) {
+    await page.click(`[data-id=${tab}]`);
+    await page.click("[data-act=export]");
+    await page.click("#pngMode");
+    assert.equal(await page.isDisabled("#saveExport"), tab === "recent");
+    if (tab !== "recent") {
+      const image = await downloadExport(page);
+      assert.equal(image.readUInt32BE(16), 2560);
+      assert.equal(image.readUInt32BE(20), 1440);
+      assert.ok(image.length > 10000);
+    }
+  }
+});
+
+test("export loads on demand under a subpath and retries missing viewer resources", async (t) => {
+  const requests = [];
+  const base = `${origin}csTimer-Analyzer-web/`;
+  const page = await openPage(t, null, (p) => p.on("request", (r) => requests.push(r.url())), {
+    base,
+    real: true,
+  });
+  await page.waitForSelector("#canvas");
+  assert.ok(
+    !requests.some(
+      (url) =>
+        url.includes("/export/") || url.endsWith("/export.css") || url.endsWith("/report.js"),
+    ),
+  );
+  await page.click("[data-act=export]");
+  await page.route("**/export/viewer.js", (r) => r.abort(), { times: 1 });
+  await page.click("#saveExport");
+  await page.waitForSelector("#modalError:not(:empty)");
+  assert.ok(await page.isEnabled("#saveExport"));
+  await page.click("#allGroups");
+  const html = (await downloadExport(page)).toString();
+  assert.equal(JSON.parse(html.match(/id="snapshot">(.+?)<\/script>/s)[1]).groups.length, 14);
+  assert.ok(requests.includes(`${base}css/export.css`));
+  assert.ok(requests.every((url) => !url.startsWith(origin) || url.startsWith(base)));
+});
+
+test("alias diagnostics identify the skipped key across languages and reload", async (t) => {
+  const p = await openPage(t);
+  const row = (ms, moves) => [[0, ms], moves, "", 1704067200];
+  await loadFixture(
+    p,
+    {
+      session01: [row(9000, "D"), row(8000, "R")],
+      session2: [row(21000, "B")],
+      session1: [row(12000, "U")],
+    },
+    "aliases.txt",
+  );
+  assert.match(await p.innerText(".metrics"), /12\.000/);
+  await p.click("details.warning summary");
+  assert.match(await p.innerText("details.warning"), /跳过 session01 的 2 条记录，保留 session1/);
+  await p.click("[data-act=lang]");
+  await p.reload();
+  await p.click("details.warning summary");
+  assert.match(
+    await p.innerText("details.warning"),
+    /Skipped session01 .*2 records.*Kept session1/,
+  );
+  await p.click("[data-act=next]");
+  assert.match(await p.innerText(".metrics"), /21\.000/);
+});
+
+test("touch trend fits the first screen and scrolls only the statistics strip", async (t) => {
+  const context = await browser.newContext({
+    hasTouch: true,
+    isMobile: true,
+    viewport: { width: 375, height: 812 },
+  });
+  t.after(() => context.close());
+  const page = await openPage(t, null, null, { context, real: true });
+  assert.match(await page.innerText("#file2-label"), /示例数据 · 导入我的成绩/);
+  const canvas = await page.locator("#canvas").boundingBox();
+  assert.ok(canvas.y + canvas.height <= 812, JSON.stringify(canvas));
+  assert.equal(await page.locator(".stats .remove:visible").count(), 0);
+  const stats = page.locator(".stats");
+  await page.setViewportSize({ width: 320, height: 812 });
+  await page.tap("[data-act=lang]");
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+  const strip = page.locator(".statStrip");
+  const add = stats.locator(".add");
+  const x = (await add.boundingBox()).x;
+  await strip.evaluate((e) => {
+    e.scrollLeft = e.scrollWidth;
+  });
+  assert.ok(await strip.evaluate((e) => e.scrollLeft > 0));
+  assert.equal((await add.boundingBox()).x, x);
+  await add.tap();
+  await page.tap("[data-type=mo]");
+  await page.tap('#scaleRow [data-preset="50"]');
+  await page.tap("#statForm [type=submit]");
+  const selected = stats.locator(".selected");
+  await page.getByText("mo50", { exact: true }).and(selected).waitFor();
+  const inView = () =>
+    selected.evaluate((el) => {
+      const r = el.getBoundingClientRect(),
+        box = el.closest(".statStrip").getBoundingClientRect();
+      return r.left >= box.left && r.right <= box.right + 1;
+    });
+  assert.ok(await inView());
+  await selected.tap();
+  await page.tap('#scaleRow [data-preset="100"]');
+  await page.tap("#statForm [type=submit]");
+  await page.getByText("mo100", { exact: true }).and(selected).waitFor();
+  assert.ok(await inView());
+  await selected.tap();
+  await page.tap(".deleteStat");
+  await page.waitForSelector(".undo");
+  assert.equal(await stats.locator(".stat").count(), 4);
+  await page.tap("[data-act=undo]");
+  await page.getByText("mo100", { exact: true }).and(selected).waitFor();
+  assert.ok(await inView());
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+});
+
+async function openOffline(t, file, errors = []) {
+  const offline = await browser.newPage({ offline: true });
+  t.after(() => offline.close());
+
+  offline.on("pageerror", (e) => errors.push(e.message.slice(0, 200)));
+  offline.on("request", (r) => {
+    if (/^https?:/.test(r.url())) errors.push(r.url());
+  });
+  offline.setDefaultTimeout(4000);
+  const dir = mkdtempSync(path.join(tmpdir(), "cstimer-"));
+  const html = path.join(dir, "report.html");
+  writeFileSync(html, file);
+  t.after(() => {
+    unlinkSync(html);
+    rmdirSync(dir);
+  });
+  await offline.goto(pathToFileURL(html).href);
+  assert.deepEqual(errors, []);
+  return offline;
+}
+
+function practice(days) {
+  return {
+    properties: {
+      sessionData: JSON.stringify({
+        1: { rank: 1, name: "Practice", date: [1672531200, 1735603200] },
+      }),
+    },
+    session1: days.map((d, i) => [[0, 12000 + i], "", "", 1704110400 + (d - 1) * 86400]),
+  };
+}
+async function addDay(p, day) {
+  await p.click(".add");
+  await p.click("[data-type=date]");
+  await p.fill("#start", day);
+  await p.fill("#end", day);
+  await confirmStat(p);
+}
+test("solve numbers match in window and nearest day after removal, reload and offline export", async (t) => {
+  const p = await openPage(t);
+  const data = practice(Array(13).fill(1));
+  for (const i of [0, 2]) data.session1[i][0][0] = -1;
+  await loadFixture(p, data, "numbers.txt");
+  async function details(page) {
+    const lines = (await page.innerText("dialog .num")).split("\n");
+    assert.deepEqual(
+      lines.filter((l) => l.includes("DNF")).map((l) => l.split(" ")[0]),
+      ["#1", "#3"],
+    );
+    assert.match(lines[1], /^#2 .*12\.001$/);
+    assert.match(lines[3], /^#4 .*12\.003$/);
+    await page.keyboard.press("Escape");
+  }
+  async function windowDetails(page) {
+    await page.click("[data-id=trend]");
+    const tag = page.locator("[data-act=choose]").filter({ hasText: /ao12/i }).first();
+    if ((await tag.getAttribute("aria-pressed")) === "false") await tag.click();
+    for (const key of ["End", "ArrowLeft", "Enter"]) await page.press("#canvas", key);
+    await details(page);
+  }
+  await windowDetails(p);
+  await p.click("[data-id=recent]");
+  await addDay(p, "2024-01-02");
+  async function nearest(page) {
+    await page.locator("[data-act=day]").first().click();
+    await details(page);
+  }
+  await nearest(p);
+  await p.click("[data-id=trend]");
+  await p.locator("[data-act=choose]").first().hover();
+  await p.locator("[data-act=remove]").first().click();
+  await p.waitForSelector(".undo");
+  await windowDetails(p);
+  await p.reload();
+  await windowDetails(p);
+  await p.click("[data-id=recent]");
+  await nearest(p);
+  await p.click("[data-act=export]");
+  const offline = await openOffline(t, await downloadExport(p));
+  await windowDetails(offline);
+  await offline.click("[data-id=recent]");
+  await nearest(offline);
+});
+
+test("overlap explains percentages with edit on site only", async (t) => {
+  const p = await openPage(t);
+  await p.click("[data-id=recent]");
+  await p.click(".add");
+  await p.click("[data-type=percent]");
+  await p.press("#percent", "End");
+  await confirmStat(p);
+  async function compare(page) {
+    const row = page.locator(".range").first();
+    await row.hover();
+    await row.locator("[data-act=adjacent]").click();
+    assert.match(await row.innerText(".adjacent"), /两段会重叠/);
+    return row.locator(".adjacent [data-act=edit]");
+  }
+  await (await compare(p)).click();
+  assert.equal(await p.inputValue("#percent"), "100");
+  await p.keyboard.press("Escape");
+  await p.click("[data-act=export]");
+  const offline = await openOffline(t, await downloadExport(p));
+  await offline.click("[data-id=recent]");
+  assert.equal(await (await compare(offline)).count(), 0);
+});
+
+test("interleaved practice days show actual dates, counts and one penalty after DNF", async (t) => {
+  const p = await openPage(t);
+  const data = practice([1, 2, 1, 2]);
+  data.session1[0][0][0] = -1;
+  data.session1[1][0][0] = 2000;
+  await loadFixture(p, data, "days.txt");
+  assert.match(await p.innerText(".dates"), /2 \/ 2 天/);
+  await p.click("[data-id=recent]");
+  await p.click(".add");
+  await p.click("[data-type=date]");
+  assert.equal(await p.inputValue("#start"), "2024-01-01");
+  assert.equal(await p.inputValue("#end"), "2024-01-02");
+  await p.fill("#start", "2024-01-02");
+  await confirmStat(p);
+  const row = p.locator(".range").first();
+  await row.hover();
+  await row.locator("[data-act=adjacent]").click();
+  const text = await row.innerText(".adjacent");
+  for (const d of [1, 2]) assert.ok(text.includes(`2024-01-0${d} · 2 条记录`), text);
+  assert.doesNotMatch(text, /#1–3|#2–4/);
+  await addDay(p, "2024-01-03");
+  await p.locator("[data-act=day]").first().click();
+  assert.match(await p.innerText("dialog .num"), /#2 .*14\.001 \+2/);
+});
+
+test("PNG bounds use only displayed solves even with reversed and interior dates", async (t) => {
+  const p = await openPage(t);
+  async function preview(expected) {
+    await p.click("[data-act=export]");
+    await p.click("#pngMode");
+    await p.evaluate(() => {
+      const ctx = document.querySelector("#preview").getContext("2d");
+      const draw = ctx.fillText.bind(ctx);
+      ctx.fillText = (...args) => {
+        if (String(args[0]).includes(" – #")) window.metaLine = args[0];
+        draw(...args);
+      };
+    });
+    await p.check("[name=date]");
+    assert.ok((await p.evaluate(() => window.metaLine)).includes(expected));
+    await p.uncheck("[name=date]");
+    assert.doesNotMatch(await p.evaluate(() => window.metaLine), /2024/);
+    await p.keyboard.press("Escape");
+  }
+  const cdp = await p.context().newCDPSession(p);
+  await cdp.send("Emulation.setTimezoneOverride", { timezoneId: "UTC" });
+  await loadFixture(p, practice(Array.from({ length: 13 }, (_, i) => 13 - i)), "reverse.txt");
+  await preview("2024.01.01 – 2024.01.13");
+  const days = Array(101).fill(10);
+  days[0] = 1;
+  days[50] = 4;
+  days[70] = 12;
+  await loadFixture(p, practice(days), "interior.txt");
+  await p.click('[data-act=range][data-id="100"]');
+  await preview("2024.01.04 – 2024.01.12");
+  await cdp.send("Emulation.setTimezoneOverride", { timezoneId: "Pacific/Auckland" });
+  await p.reload();
+  await p.waitForSelector("#canvas");
+  assert.ok((await p.innerText(".dates")).includes("2024.01.02 – 2024.01.13"));
+  await p.click('[data-act=range][data-id="0"]');
+  await preview("2024.01.02 – 2024.01.13");
 });

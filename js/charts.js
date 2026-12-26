@@ -70,6 +70,16 @@ export function plot(s, group, range, showWindow) {
     css = getComputedStyle(document.documentElement),
     color = (n) => css.getPropertyValue(`--${n}`).trim();
   ctx.scale(dpr, dpr);
+  tip.hidden = true;
+  const chart = renderChart(ctx, s, group, { range, w, h, color });
+  if (!chart) {
+    c.onpointerdown = c.onpointermove = c.onkeydown = c.onpointerleave = c.onblur = null;
+    return;
+  }
+  bindChart(c, tip, ctx, s, group, showWindow, w, h, chart);
+}
+
+export function renderChart(ctx, s, group, { range, w, h, color, guides = true, pin }) {
   const accent = color("accent"),
     muted = color("muted"),
     line = color("line"),
@@ -101,18 +111,20 @@ export function plot(s, group, range, showWindow) {
       high = Math.max(high, v);
     }
   }
-  tip.hidden = true;
   if (!Number.isFinite(low)) {
     ctx.fillStyle = muted;
     ctx.font = "14px system-ui";
     ctx.textAlign = "center";
     ctx.fillText(t("此范围内没有有效成绩", "No valid scores in this range"), w / 2, h / 2);
-    c.onpointerdown = c.onpointermove = c.onkeydown = c.onpointerleave = c.onblur = null;
     return;
   }
   const trimmed = s.key.startsWith("ao");
   const reference =
-    s.kind === "trend" && !s.rate ? (trimmed ? group.summary.avg : group.summary.mean) : null;
+    guides && s.kind === "trend" && !s.rate
+      ? trimmed
+        ? group.summary.avg
+        : group.summary.mean
+      : null;
   const title = trimmed ? t("全组去尾平均", "Group avg") : t("全组平均用时", "Group mean");
   const score = fmt(reference);
   let gutter = 17;
@@ -150,9 +162,6 @@ export function plot(s, group, range, showWindow) {
   const y = (v) => bottom - ((bottom - top) * (v - min)) / (max - min);
   const format = (v) => String(Number(v.toFixed(3)));
   const label = (i) => (isHist ? format((base + i * s.step) / 1000) : num(i + 1));
-  const background = document.createElement("canvas");
-  background.width = c.width;
-  background.height = c.height;
   ctx.font = "11px Menlo,Consolas,monospace";
   ctx.lineWidth = 1;
   ctx.textAlign = "right";
@@ -179,7 +188,7 @@ export function plot(s, group, range, showWindow) {
     ctx.fill();
   };
   const total = isHist ? values.reduce((a, b) => a + b, 0) : 0;
-  const marks = isHist ? cuts(values, total) : [];
+  const marks = (guides || pin?.percent) && isHist ? cuts(values, total) : [];
   const scores = s.quartiles ?? [];
   if (reference != null) {
     const yy = y(reference);
@@ -232,6 +241,7 @@ export function plot(s, group, range, showWindow) {
     ctx.save();
     for (const mark of marks) {
       mark.x = x(mark.i) + (mark.fraction - 0.5) * dx * barRatio;
+      if (!guides) continue;
       const edge = Math.min(bottom - 1, y(values[mark.i]));
       ctx.lineWidth = mark.percent === 50 ? 2 : 1.5;
       ctx.strokeStyle = guide;
@@ -290,6 +300,65 @@ export function plot(s, group, range, showWindow) {
     }
     if (values[last] != null) dot(last, values[last], 3.5);
   }
+  if (pin) {
+    const { pos, percent } = pin;
+    const mark = marks.find((m) => m.percent === percent);
+    const value = pb ? s.rows[lastAt(s.rows, pos + 1)]?.value : values[pos];
+    const px = mark?.x ?? x(pos);
+    ctx.strokeStyle = ctx.fillStyle = guide;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(px, top);
+    ctx.lineTo(px, bottom);
+    ctx.stroke();
+    if (value != null && !mark) dot(pos, value, 5);
+  }
+  return {
+    isHist,
+    pb,
+    first,
+    last,
+    values,
+    marks,
+    scores,
+    total,
+    x,
+    y,
+    dx,
+    left,
+    top,
+    bottom,
+    dot,
+    label,
+    guide,
+    muted,
+  };
+}
+
+function bindChart(c, tip, ctx, s, group, showWindow, w, h, chart) {
+  const {
+    isHist,
+    pb,
+    first,
+    last,
+    values,
+    marks,
+    scores,
+    total,
+    x,
+    y,
+    dx,
+    left,
+    top,
+    bottom,
+    dot,
+    label,
+    guide,
+    muted,
+  } = chart;
+  const background = document.createElement("canvas");
+  background.width = c.width;
+  background.height = c.height;
   background.getContext("2d").drawImage(c, 0, 0);
   let pos = last,
     activeMark;
@@ -319,8 +388,21 @@ export function plot(s, group, range, showWindow) {
   <button type="button">${t("明细", "Details")}</button>`;
   const [prev, next, details] = bar.querySelectorAll("button"),
     jump = bar.querySelector("input");
+  const quartiles = $("quartiles");
+  function selectMark(mark) {
+    if (!quartiles) return;
+    for (const [i, button] of Array.from(quartiles.children).entries())
+      button.setAttribute("aria-pressed", Boolean(mark && marks[i] === mark));
+  }
+  if (quartiles) {
+    for (const [i, button] of Array.from(quartiles.children).entries()) {
+      const mark = marks[i];
+      button.onfocus = button.onclick = () => pin(mark.i, mark);
+    }
+  }
   function pin(i, mark) {
     inspect(i, mark);
+    selectMark(mark);
     bar.dataset.mark = mark?.percent ?? "";
     bar.hidden = false;
     bar.dataset.pos = pos;
@@ -338,6 +420,7 @@ export function plot(s, group, range, showWindow) {
     if (e.key === "Enter") jump.onchange();
   };
   function unpin() {
+    selectMark();
     bar.hidden = true;
     live.textContent = "";
     reset();
@@ -348,6 +431,7 @@ export function plot(s, group, range, showWindow) {
       c.focus({ preventScroll: true });
     }
   };
+  if (quartiles) quartiles.onkeydown = bar.onkeydown;
   c.onclick = (e) => {
     if (e.pointerType === "mouse" && (pb || (!isHist && s.scale > 1 && values[pos] == null))) {
       activate();
@@ -380,7 +464,7 @@ export function plot(s, group, range, showWindow) {
     ctx.restore();
     if (v != null && !mark) dot(pos, v, 4);
     const name = s.key === "single" ? t("单次", "Single") : s.key;
-    let title = `#${num(number)} · ${short(group.dates[pos])}`,
+    let title = `#${num(number)}${group.dates ? ` · ${short(group.dates[pos])}` : ""}`,
       value = fmt(v),
       detail = "";
     if (mark) {

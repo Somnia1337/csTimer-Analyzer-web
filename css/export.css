@@ -1,0 +1,76 @@
+#exportForm {
+  font-size: 14px;
+}
+#exportForm label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+#exportForm .row {
+  gap: 12px 18px;
+  margin: 15px 0;
+}
+#exportForm input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  accent-color: var(--accent);
+  margin: 0;
+}
+#exportForm select {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  padding: 7px;
+  border-radius: 8px;
+}
+#pngOptions > label input,
+.signature input[name="signature"] {
+  flex: 1;
+}
+#pngOptions .signature input:disabled {
+  opacity: 0.45;
+}
+.exportSessions {
+  max-height: min(30dvh, 235px);
+  overflow: auto;
+  background: var(--panel);
+  border-radius: 10px;
+}
+#exportForm .exportSessions label {
+  cursor: pointer;
+  padding: 9px 14px;
+}
+#exportForm .exportSessions label:hover {
+  background: var(--active);
+}
+.exportSessions span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.exportPreview {
+  background: var(--shade);
+  border-radius: 12px;
+  padding: 12px;
+  display: grid;
+  place-items: center;
+  margin: 14px 0;
+}
+#preview {
+  max-width: 100%;
+  max-height: min(38dvh, 360px);
+  border-radius: 6px;
+}
+@media (max-width: 420px) {
+  #preview {
+    max-height: 31dvh;
+  }
+  #exportForm .series button {
+    flex: 1;
+    padding: 5px 2px;
+    font-size: 13px;
+  }
+  #exportForm .series svg {
+    display: none;
+  }
+}

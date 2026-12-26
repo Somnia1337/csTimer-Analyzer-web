@@ -458,3 +458,55 @@ test("per-session extra calculations use the active DNF rule without changing th
     }
   }
 });
+
+test("session aliases use one recoverable source for summaries and PB windows", () => {
+  const row = (ms, moves) => [[0, ms], moves, "", 1704067200];
+  const canonical = [row(12345, "U")],
+    alias = [row(9000, "D"), row(8000, "R")];
+  const second = [row(15000, "B")];
+  for (const input of [
+    { session1: canonical, session01: alias, session2: second },
+    { session2: second, session01: alias, session1: canonical },
+    { session01: alias, session2: second },
+    { session1: [null], session01: alias, session2: second },
+    { session1: [], session01: alias, session2: second },
+  ]) {
+    const bytes = Buffer.from(JSON.stringify(input));
+    const keep = input.session1 === canonical;
+    init_analysis("summary\npbs(single)", bytes, "en");
+    try {
+      assert.equal(get_session_count(), 2);
+      const first = JSON.parse(report_session(0));
+      assert.equal(first.id, 1);
+      assert.equal(first.summary.best, keep ? 12345 : 8000);
+      assert.equal(JSON.parse(report_session(1)).summary.best, 15000);
+      const conflicts = JSON.parse(report_info()).errors.filter((e) => e.code === "alias");
+      assert.deepEqual(
+        conflicts,
+        keep ? [{ code: "alias", key: "session01", kept: "session1", count: 2 }] : [],
+      );
+      const moves = JSON.parse(
+        window_scrambles(bytes, 1, first.summary.count, first.summary.count),
+      );
+      assert.deepEqual(moves, keep ? ["U"] : ["D", "R"]);
+      assert.deepEqual(
+        first.sections[0].rows.map((r) => r.scr),
+        moves,
+      );
+    } finally {
+      clear_analysis();
+    }
+  }
+});
+
+test("wide metadata does not extend the span or reorder interleaved solves", () => {
+  start("summary", [...pair, ...pair], { date: [1672531200, 1735603200] });
+  assert.deepEqual(JSON.parse(report_info()).errors, []);
+  const g = JSON.parse(report_session(0));
+  assert.deepEqual([g.from, g.to, g.days], [pair[0][3], pair[1][3], 2]);
+  assert.deepEqual(
+    g.dates,
+    [...pair, ...pair].map((r) => r[3]),
+  );
+  clear_analysis();
+});

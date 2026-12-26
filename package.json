@@ -1,0 +1,9 @@
+{
+  "name": "cstimer-analyzer-web",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@biomejs/biome": "2.6.11",
+    "playwright": "1.66.1"
+  }
+}

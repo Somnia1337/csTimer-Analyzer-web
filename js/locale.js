@@ -9,6 +9,8 @@ export const locales = {
     analysisError: "Analysis failed. Check the file and try again.",
     loadError: "Could not load the analysis module. Try again.",
     networkError: "Download failed. Check your connection and try again.",
+    localOnly:
+      "This report is only available in this tab. The previous report could not be loaded.",
     conflict: "Another tab saved a newer report. Your changes only apply here.",
     cacheError: "Report displayed but not saved. Refreshing may restore an earlier report.",
     restoreError: "Could not restore the previous report. You can still analyze a file.",
@@ -25,6 +27,7 @@ export const locales = {
     analysisError: "分析失败，请检查数据后重试。",
     loadError: "分析模块加载失败，请重试。",
     networkError: "下载失败，请检查网络后重试。",
+    localOnly: "上次报告读取失败，当前示例仅在本页显示。",
     conflict: "另一页面已保存较新的报告，本次修改仅在本页生效。",
     cacheError: "报告已显示，但未能保存。刷新后可能恢复较早的报告。",
     restoreError: "上次报告恢复失败，仍可选择文件进行分析。",
@@ -39,7 +42,7 @@ export let dictionary;
 export function setLanguage(language) {
   locale = language?.trim().toLowerCase() === "en" ? "en" : "zh-CN";
   dictionary = locales[locale];
-  document.documentElement.lang = locale;
+  if (typeof document !== "undefined") document.documentElement.lang = locale;
 }
 export function t(zh, en) {
   return locale === "zh-CN" ? zh : en;
@@ -51,6 +54,11 @@ export function diagnostic(entry) {
   const { code, id, rank, first, count } = entry;
   const session = `session${id}`;
   switch (code) {
+    case "alias":
+      return t(
+        `${entry.key} 与 ${entry.kept} 编号相同，已跳过 ${entry.key} 的 ${count} 条记录，保留 ${entry.kept}。`,
+        `Skipped ${entry.key} (${count} records). Kept ${entry.kept} for the same session ID.`,
+      );
     case "session":
       return t(
         `${session} 不是记录数组，已跳过。`,

@@ -52,10 +52,9 @@ export function decodeScramble(shard, version, id, count, number) {
 
 // Share concurrent expansions, but allow a failed download to be retried.
 const pending = new Map();
-export async function revealScramble(container, version, group) {
-  const { id, summary } = group;
+export async function exampleScramble(version, { id, summary }, number) {
   const key = `${version}/${id}`;
-  container.textContent = t("正在加载打乱…", "Loading scramble…");
+
   if (!pending.has(key)) {
     pending.set(
       key,
@@ -68,15 +67,17 @@ export async function revealScramble(container, version, group) {
   const request = pending.get(key);
   try {
     const shard = await request;
-    container.textContent = decodeScramble(
-      shard,
-      version,
-      id,
-      summary.count,
-      Number(container.dataset.solve),
-    );
-  } catch {
+    return decodeScramble(shard, version, id, summary.count, number);
+  } catch (error) {
     if (pending.get(key) === request) pending.delete(key);
+    throw error;
+  }
+}
+export async function revealScramble(container, version, group) {
+  container.textContent = t("正在加载打乱…", "Loading scramble…");
+  try {
+    container.textContent = await exampleScramble(version, group, Number(container.dataset.solve));
+  } catch {
     const retry = document.createElement("button");
     retry.type = "button";
     retry.className = "textbtn";

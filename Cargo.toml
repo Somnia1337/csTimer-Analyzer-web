@@ -31,3 +31,7 @@ panic_in_result_fn = "deny"
 panic = "deny"
 exit = "deny"
 as_conversions = "deny"
+
+# Keep the bundled documentation renderer small without slowing solve analysis.
+[profile.release.package.pulldown-cmark]
+opt-level = "z"

@@ -274,3 +274,25 @@ fn valid_data_survives_missing_metadata_and_invalid_records() {
     assert_eq!(times, [1200, 5000, u32::MAX, 1000]);
     assert_eq!(errors.len(), 6);
 }
+
+#[test]
+fn string_parsers_match_the_legacy_entry_points() {
+    macro_rules! compare {
+        ($kind:ty, $($text:expr),+) => {
+            $(assert_eq!(
+                $text.parse::<$kind>().map_err(|err| err.to_string()),
+                <$kind>::try_from($text).map_err(|err| err.to_string())
+            );)+
+        };
+    }
+    compare!(StatsType, "", "ao2", "ao5", "mo12", "single");
+    compare!(TargetRange, "", "2026-02-29", "2024-02-29", "50%", "12");
+    compare!(
+        AnalysisOption,
+        "",
+        "trend(ao2)",
+        "recent(2026-02-29)",
+        "group(single,500)",
+        "trend(ao12)"
+    );
+}

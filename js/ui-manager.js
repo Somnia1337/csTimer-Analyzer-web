@@ -22,6 +22,7 @@ const icons = {
   edit: "M14 5l5 5M4 20l5-1L21 7l-5-5L4 14z",
   cube: "M12 1 22 6.5v11L12 23 2 17.5v-11ZM12 23V12L2 6.5M12 12 22 6.5M7 3.75l10 5.5v11M7 20.25v-11l10-5.5",
   file: "M4 3h10l6 6v12H4ZM14 3v6h6M8 13h8M8 17h5",
+  download: "M4 15v5h16v-5M12 3v12M7 10l5 5 5-5",
   load: "M4 14v6h16v-6M12 16V3M7 8l5-5 5 5",
   plus: "M12 5v14M5 12h14",
   dark: "M20.6 14.2A9 9 0 0 1 9.8 3.4 9 9 0 1 0 20.6 14.2Z",
@@ -45,6 +46,7 @@ const icons = {
 };
 const icon = (id) => `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${icons[id]}"/></svg>`;
 const short = (s, clock = false) => {
+  if (s == null) return "—";
   const d = new Date(s * 1000);
   return (
     [d.getFullYear(), pad(d.getMonth() + 1), pad(d.getDate())].join(".") +

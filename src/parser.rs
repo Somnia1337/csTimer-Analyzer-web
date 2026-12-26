@@ -25,6 +25,11 @@ pub fn parse_sessions_with_errors(input: &str) -> (Vec<Session>, Vec<String>) {
 pub(crate) enum Diagnostic {
     Text(String),
     BadSession(usize),
+    Alias {
+        key: String,
+        kept: String,
+        count: usize,
+    },
     Rank(usize, usize),
     Date(usize),
     Skipped {
@@ -39,6 +44,9 @@ impl Diagnostic {
     fn message(self) -> String {
         match self {
             Self::Text(text) => text,
+            Self::Alias { key, kept, count } => {
+                t!("error.alias", key = key, kept = kept, count = count).into_owned()
+            }
             Self::BadSession(id) => t!("error.bad-session", id = id).into_owned(),
             Self::Rank(id, rank) => t!("error.bad-rank", id = id, rank = rank).into_owned(),
             Self::Date(id) => t!("error.bad-date", id = id).into_owned(),
@@ -61,6 +69,9 @@ impl Diagnostic {
     pub(crate) fn value(self) -> Value {
         match self {
             Self::Text(text) => Value::String(text),
+            Self::Alias { key, kept, count } => {
+                json!({"code":"alias","key":key,"kept":kept,"count":count})
+            }
             Self::BadSession(id) => json!({"code":"session","id":id}),
             Self::Rank(id, rank) => json!({"code":"rank","id":id,"rank":rank}),
             Self::Date(id) => json!({"code":"date","id":id}),
@@ -97,34 +108,16 @@ pub(crate) fn parse_export(input: &str) -> (Vec<Session>, Vec<Diagnostic>) {
         .and_then(Value::as_str)
         .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
         .unwrap_or_default();
-    let mut pending = Vec::new();
     let mut errors = Vec::new();
     let mut ranks = HashSet::new();
-    let mut found = false;
-
-    for (key, value) in root {
-        let Some(id) = key
-            .strip_prefix("session")
-            .and_then(|s| s.parse::<usize>().ok())
-        else {
-            continue;
-        };
-        found = true;
-        let Some(rows) = value.as_array() else {
-            errors.push(Diagnostic::BadSession(id));
-            continue;
-        };
-        let records = parse_records(rows, id, &mut errors);
-        if !records.is_empty() {
+    let mut pending: Vec<_> = unique_sessions(root, &mut errors)
+        .into_iter()
+        .map(|(id, records)| {
             let meta = metadata.get(id.to_string()).unwrap_or(&Value::Null);
-            pending.push((id, meta, records, None));
-        }
-    }
-    if !found {
-        errors.push(Diagnostic::Text(t!("error.bad-root").into_owned()));
-    }
+            (id, meta, records, None)
+        })
+        .collect();
     // Reserve explicit ranks before assigning any fallback. Lowest numeric ID wins ties.
-    pending.sort_unstable_by_key(|entry| entry.0);
     for (_, meta, _, reserved) in &mut pending {
         *reserved = meta
             .get("rank")
@@ -159,21 +152,61 @@ pub(crate) fn parse_export(input: &str) -> (Vec<Session>, Vec<Diagnostic>) {
                 let epoch = r.date_time().timestamp();
                 (min.min(epoch), max.max(epoch))
             });
-        let range = meta
+        if meta
             .get("date")
             .and_then(|dates| Some((timestamp(dates.get(0)?)?, timestamp(dates.get(1)?)?)))
-            .filter(|&(start, end)| start <= actual.0 && end >= actual.1)
-            .unwrap_or_else(|| {
-                errors.push(Diagnostic::Date(id));
-                actual
-            });
-        let mut session = Session::from(rank, name, range, records);
+            .is_none_or(|(start, end)| start > actual.0 || end < actual.1)
+        {
+            errors.push(Diagnostic::Date(id));
+        }
+        let mut session = Session::from(rank, name, actual, records);
         session.id = id;
         sessions.push(session);
     }
 
     sessions.sort_unstable_by_key(Session::rank);
     (sessions, errors)
+}
+
+// The canonical decimal spelling is shortest. Break alias ties lexically,
+// and reserve an ID only after finding at least one recoverable record.
+fn unique_sessions(
+    root: &serde_json::Map<String, Value>,
+    errors: &mut Vec<Diagnostic>,
+) -> Vec<(usize, Vec<Record>)> {
+    let mut candidates: Vec<_> = root
+        .iter()
+        .filter_map(|(key, value)| {
+            let id = key.strip_prefix("session")?.parse::<usize>().ok()?;
+            Some((id, key, value))
+        })
+        .collect();
+    candidates.sort_unstable_by_key(|&(id, key, _)| (id, key.len(), key));
+    if candidates.is_empty() {
+        errors.push(Diagnostic::Text(t!("error.bad-root").into_owned()));
+    }
+    let mut sessions = Vec::new();
+    let mut chosen = None;
+    for (id, key, value) in candidates {
+        if let Some((_, kept)) = chosen.filter(|(previous, _)| *previous == id) {
+            errors.push(Diagnostic::Alias {
+                key: key.clone(),
+                kept: String::from(kept),
+                count: value.as_array().map_or(0, Vec::len),
+            });
+            continue;
+        }
+        let Some(rows) = value.as_array() else {
+            errors.push(Diagnostic::BadSession(id));
+            continue;
+        };
+        let records = parse_records(rows, id, errors);
+        if !records.is_empty() {
+            chosen = Some((id, key.as_str()));
+            sessions.push((id, records));
+        }
+    }
+    sessions
 }
 
 // Store UTC seconds and apply the offset for each instant only when needed.

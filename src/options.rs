@@ -2,6 +2,7 @@ use std::cmp::Ordering;
 use std::convert::TryFrom;
 use std::fmt;
 use std::num::ParseIntError;
+use std::str::FromStr;
 
 use chrono::NaiveDate;
 
@@ -41,6 +42,14 @@ impl TryFrom<&str> for StatsType {
     type Error = ParseStatsTypeError;
 
     fn try_from(value: &str) -> Result<Self, Self::Error> {
+        value.parse()
+    }
+}
+
+impl FromStr for StatsType {
+    type Err = ParseStatsTypeError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         let value = value.trim().to_lowercase();
 
         if value == "single" {
@@ -179,6 +188,14 @@ impl TryFrom<&str> for TargetRange {
     type Error = ParseTargetRangeError;
 
     fn try_from(input: &str) -> Result<Self, Self::Error> {
+        input.parse()
+    }
+}
+
+impl FromStr for TargetRange {
+    type Err = ParseTargetRangeError;
+
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
         let input = input.trim();
 
         if let Some(stripped) = input.strip_suffix('%') {
@@ -277,6 +294,14 @@ impl TryFrom<&str> for AnalysisOption {
     type Error = ParseAnalysisOptionError;
 
     fn try_from(value: &str) -> Result<Self, Self::Error> {
+        value.parse()
+    }
+}
+
+impl FromStr for AnalysisOption {
+    type Err = ParseAnalysisOptionError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         if value == "summary" {
             return Ok(Self::Summary);
         }

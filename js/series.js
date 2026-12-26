@@ -47,16 +47,17 @@ export function seriesName({ key, interval }, kind) {
   return `${name} · ${interval === 0 ? t("自动", "Auto") : `${interval} ms`}`;
 }
 
-export function seriesControls(kind, items, selected) {
+export function seriesControls(kind, items, selected, readOnly = false) {
   const buttons = items.map((item, i) => {
     const label = safe(seriesName(item, kind));
-    const title =
-      (item.scope ? t("仅本分组 · ", "This session only · ") : "") +
-      t("选中后再次点击编辑", "Click again when selected to edit");
+    const title = readOnly
+      ? label
+      : (item.scope ? t("仅本分组 · ", "This session only · ") : "") +
+        t("选中后再次点击编辑", "Click again when selected to edit");
     return `<div class="stat${item.scope ? " scoped" : ""}">
     <button class="num ${i === selected ? "selected" : ""}" aria-pressed="${i === selected}" data-act="choose" title="${title}" data-kind="${kind}" data-id="${i}">${label}${i === selected ? icon("edit") : ""}</button>
     <button class="remove" data-act="remove" data-kind="${kind}" data-id="${i}" aria-label="${t("删除", "Remove")} ${label}">${icon("close")}</button>
   </div>`;
   });
-  return `<div class="series stats">${buttons.join("")}<button class="add" data-act="add" data-kind="${kind}" aria-label="${t("新增统计口径", "Add statistic")}">${icon("plus")}</button></div>`;
+  return `<div class="series stats"><div class="statStrip">${buttons.join("")}</div><button class="add" data-act="add" data-kind="${kind}" aria-label="${t("新增统计口径", "Add statistic")}">${icon("plus")}</button></div>`;
 }

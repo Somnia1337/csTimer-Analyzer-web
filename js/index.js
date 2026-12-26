@@ -1,4 +1,4 @@
-import { analyze, documentContent, download, loadModule, measure, scrambles } from "./analyze.js";
+import { analyze, documentContent, download, measure, scrambles } from "./analyze.js";
 import { CONFIG } from "./constants.js";
 import { loadReport, readPreference, revisionOf, saveReport, writePreference } from "./db.js";
 import {
@@ -15,8 +15,8 @@ import {
 import { AppError, clearError, handleError } from "./error-handler.js";
 import { omitted, previewPath, revealScramble } from "./example.js";
 import { dictionary, locale, setLanguage, t } from "./locale.js";
-import { reportFragment } from "./report.js";
 import {
+  activeChart,
   filename,
   finishLoading,
   groupIndex,
@@ -42,6 +42,7 @@ const input = $("file2");
 let theme = readPreference(THEME_KEY) || "dark";
 let source,
   example = false,
+  loadingExample = false,
   restoring = true;
 let revision = 0,
   task;
@@ -83,6 +84,8 @@ async function restore() {
     return;
   }
   // Versions through 0.15 saved Markdown reports as HTML, sometimes in Blob chunks.
+  const { reportFragment } = await import("./report.js");
+  if (!restoring) return;
   const snapshot =
     typeof saved === "string" ? { parts: [saved], label: dictionary.report, locale } : saved;
   const fragment = document.createDocumentFragment();
@@ -118,10 +121,11 @@ async function persist(data, label, replace) {
       replace ? undefined : revision,
     );
     measure("report.save", { start: began });
-    if (next === null) return new AppError("conflict");
+    if (next === null) return "conflict";
     revision = next;
   } catch (error) {
-    return new AppError("cacheError", error);
+    console.error(error);
+    return "cacheError";
   }
   return null;
 }
@@ -130,9 +134,8 @@ async function persist(data, label, replace) {
 async function publish(data, label, { save = true, replace = false, ...view }) {
   const failure = save ? await persist(data, label, replace) : null;
   const began = performance.now();
-  show(data, label, view);
+  show(data, label, { ...view, sample: example, issue: failure ?? view.issue });
   measure("report.render", { start: began });
-  if (failure) handleError(failure);
 }
 
 async function editSeries(kind, index) {
@@ -223,11 +226,12 @@ function run(
       clearError();
       const progress = $("toast");
       // A modal sits above all content outside it, including fixed status messages.
-      if (dlg.open) dlg.append(progress);
+      const inModal = dlg.open && !automatic;
+      if (inModal) dlg.append(progress);
       const status = document.createElement("span"),
         cancel = document.createElement("button");
       const stop = () => controller.abort();
-      const inModal = dlg.open;
+      loadingExample = automatic;
       if (inModal) dlg.addEventListener("close", stop);
       cancel.textContent = inModal
         ? t("取消（关闭也会取消）", "Cancel (closing also cancels)")
@@ -243,7 +247,9 @@ function run(
         progress.hidden = false;
       }, 180);
       $("main").ariaBusy = "true";
-      const controls = dlg.querySelectorAll(".inner button:enabled,.inner input:enabled");
+      const controls = automatic
+        ? []
+        : dlg.querySelectorAll(".inner button:enabled,.inner input:enabled");
       controls.forEach((el) => {
         el.disabled = true;
       });
@@ -251,12 +257,13 @@ function run(
         stage(t("读取文件", "Reading file"));
         let selected = file;
         if (sample && !file) {
-          const [blob] = await Promise.all([download(previewPath, signal), loadModule()]);
+          const blob = await download(previewPath, signal);
           selected = new File([blob], "example.txt");
         }
         signal.throwIfAborted();
         validateFile(selected);
-        const result = await analyze(config, selected, sample, report, change, stage);
+        if (selected.size >= 1024 * 1024) progress.hidden = false;
+        const result = await analyze(config, selected, sample, report, change, stage, signal);
         signal.throwIfAborted();
         if (inModal && !dlg.open) return;
         dlg.removeEventListener("close", stop);
@@ -271,6 +278,7 @@ function run(
         }
         signal.throwIfAborted();
         task = null;
+        loadingExample = false;
         document.body.append(progress);
         status.textContent = t("保存报告", "Saving report");
         cancel.hidden = true;
@@ -278,11 +286,18 @@ function run(
         example = sample;
         if (!automatic) dlg.close();
 
-        await publish(result, selected.name, { save, replace: reset && !automatic, reset, change });
+        await publish(result, selected.name, {
+          save,
+          issue: save ? null : "localOnly",
+          replace: reset && !automatic,
+          reset,
+          change,
+        });
         if (reset) window.scrollTo(0, 0);
       } finally {
         clearTimeout(timer);
         dlg.removeEventListener("close", stop);
+        loadingExample = false;
         if (task === controller) task = null;
         progress.hidden = true;
         document.body.append(progress);
@@ -382,9 +397,18 @@ document.addEventListener("click", (event) => {
     dlg.close();
     return;
   }
-  if ($("main").ariaBusy === "true") return;
+  if ($("main").ariaBusy === "true" && !(loadingExample && (act === "import" || act === "browse")))
+    return;
   clearError();
   switch (act) {
+    case "reload":
+      location.reload();
+      break;
+    case "export":
+      import("./export/index.js")
+        .then(({ openExport }) => openExport(report, groupIndex, activeChart))
+        .catch(() => handleError(new AppError("networkError")));
+      break;
     case "groups":
       groups(
         report.groups.map(({ rank, name, summary }) => ({ rank, name, summary })),
@@ -481,6 +505,9 @@ input.onclick = () => {
   input.value = "";
 };
 window.run = () => run(input.files[0]);
+input.oncancel = () => {
+  if ((loadingExample || example) && dlg.querySelector("[data-drop]")) dlg.close();
+};
 input.onchange = () => {
   if (input.files.length) window.run();
 };

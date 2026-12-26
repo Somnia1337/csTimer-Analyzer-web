@@ -145,8 +145,10 @@ function group(singles, dates = singles.map(() => 1704067200)) {
   };
 }
 test("adjacent windows split once, share dates but never solves", () => {
+  assert.deepEqual(adjacent(group(Array(5).fill(0)), "50%"), { missing: 1 });
   assert.deepEqual(adjacent(group(Array(399).fill(0)), "200"), { missing: 1 });
   for (const [n, key, span] of [
+    [6, "50%", 3],
     [400, "200", 200],
     [51, "10%", 6],
   ]) {
@@ -159,7 +161,8 @@ test("adjacent windows split once, share dates but never solves", () => {
     assert.equal(previous.days, 1);
     assert.equal(previous.mean, 0);
     assert.equal(current.p90, 0);
-    assert.equal(adjacent(data, "100%").missing, n);
+    for (const ratio of ["51%", "60%", "100%"])
+      assert.deepEqual(adjacent(data, ratio), { overlap: true });
   }
 });
 test("adjacent calendar dates use civil days on both sides of DST", () => {
@@ -333,4 +336,15 @@ test("reordering across hidden ranges preserves each session's summaries and und
   assert.deepEqual(restoreSeries(removed, undo), local);
   assert.deepEqual(data, original);
   assert.throws(() => moveRange(data, group, 0, 3));
+});
+
+test("restore corrects stale bounds even in the same timezone and preserves legacy nulls", async () => {
+  const { localCalendar, solveReader } = await import("../js/stats.js");
+  const data = group([12000, null, 14002], [300, 100, 200]);
+  Object.assign(data, { from: 0, to: 500, dnfs: [], plus: [3] });
+  localCalendar({ groups: [data], zone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+  assert.deepEqual([data.from, data.to, data.outOfOrder], [100, 300, true]);
+  const read = solveReader(data);
+  assert.equal(read(2).miss, true);
+  assert.deepEqual(read(3), { number: 3, miss: false, time: 14002, plus: true });
 });

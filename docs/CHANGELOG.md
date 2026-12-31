@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.19.1] - 2026-12-31
+
+### Fixed
+
+- Keep numeric session names when the display order changes.
+- Accept millisecond values affected by floating-point conversion and keep solves with missing scrambles, comments or dates. Date-based statistics use only dated solves.
+- Avoid duplicate date warnings when csTimer stores the first and last solves of an out-of-order session.
+
 ## [0.19.0] - 2026-12-31
 
 ### Added

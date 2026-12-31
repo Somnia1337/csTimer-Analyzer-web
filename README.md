@@ -31,7 +31,7 @@ The line on the right of a trend chart shows the session mean for singles and mo
 
 In Distribution, three lines divide valid solves or windows into quarters by count. Hover over or tap a line to see the 25th, 50th or 75th percentile. Tab through P25, P50 and P75 below the chart to highlight each line. Press Esc to exit. The analyzer sorts the exact times. When a cut falls between two results, it averages them and rounds to the nearest millisecond.
 
-In Recent, click “+ Add range” above the list to add a range by solve count, percentage or date. Select “Latest” to include solves through the latest practice day in each session. New ranges appear at the top.
+In Recent, click “+ Add range” above the list to add a range by solve count, percentage or date. “Latest” keeps the start date fixed. Choose “Rolling” to include the last 7 or 30 calendar days through each session’s latest practice day. Both dates move when you import newer solves. New ranges appear at the top.
 
 Hover over a range and click “Edit” to change or delete it. Drag the handle on the right to reorder ranges, or focus it and use the up and down arrow keys. Touchscreens show these controls by default. The report saves your order. Shared ranges follow the same order in every session.
 
@@ -48,7 +48,7 @@ Click “Export” in the upper right to choose what to share.
 - HTML reports include the current session by default. Select additional sessions as needed. Session names and individual results are included. Comments and scrambles are off by default. Clearing “Dates and times” also removes date-based Recent ranges. Creating the file may require a connection to load the viewer and example scrambles. Open it offline in a modern browser to switch statistics, inspect details and compare ranges. The report is read-only.
 - PNG images use the current Trends, Distribution or PB history chart. Choose the statistic and range first, and pin a reading if desired. Choose 16:9 (2560 × 1440) or 4:3 (2400 × 1800). Select a theme and edit or hide the signature, then preview the image and click “Download”.
 
-In Comments, changing pages moves focus to the first comment on the new page. Press Enter to expand it.
+In Comments, combine text or scramble search with an OK, +2 or DNF filter. Only solves with comments are included. Expand a record and select “Locate in Trends”. “Back to comments” restores the search, filter, page and focus. Changing pages moves focus to the first comment on the new page. Press Enter to expand it.
 
 Click the value beside a slider to enter a number. Undo restores the last removed statistic in its original scope until you reload, recalculate, add or edit a statistic.
 
@@ -58,15 +58,17 @@ When several session keys share an ID, the analyzer prefers the canonical key (s
 
 Solve numbers, PBs and Recent ranges by count or percentage follow export order. Times marked +2 in solve details already include the penalty. The report flags out-of-order timestamps. The overview shows the earliest and latest solve dates in the session. PNG dates cover only the selected range. Reloading after a time zone change recalculates practice days and date ranges in your current time zone. Older reports with missing data may require a new analysis.
 
-Reloading the page restores the last successfully saved report and its statistics, even if you opened the docs or the next analysis failed. The browser does not save your original file. Select it again to add or edit statistics that require recalculation after a reload. You can adjust success rate windows directly if the report includes single times.
+Reloading the page restores the last successfully saved report and its statistics, even if you opened the docs or the next analysis failed. The browser does not save your original file. Select it again to add or edit statistics that require recalculation after a reload. You can adjust success rate windows and rolling date ranges directly if the report includes single times.
 
 If the file or example has changed, compare the session and solve counts before replacing your report. If another tab has saved a newer report, editing statistics in the old tab only changes that page. Click “Load latest report” to see the newer report. If saving fails, a notice stays next to the filename. Click “Export report” before reloading to keep a copy.
 
 The example includes every session and the scrambles used in the default report. Expanding a custom PB may download the remaining scrambles for that session. You can retry if the download fails. Local imports use the scrambles in your file.
 
-### Updating the example
+### Updating the example and offline viewer
 
-After changing `example.txt` or the default statistics, run `just example` to regenerate `assets/example/`. Run `node tools/example.mjs --check` to verify the default report, scrambles and generated files. Deploy `assets/example/`, `js/` and `pkg/` together. `just build` also regenerates the example after building Wasm.
+After changing `example.txt` or the default statistics, run `just example` to regenerate `assets/example/`. Run `node tools/example.mjs --check` to verify the default report, scrambles and generated files.
+
+Run `npm ci` first. After changing viewer dependencies or the page version, run `just viewer` to generate `assets/viewer.js`. The app fetches this file only when saving an HTML report. `just build` builds Wasm, the example and the viewer. Deploy `index.html`, `assets/`, `css/`, `js/` and `pkg/` together.
 
 ### Tests
 

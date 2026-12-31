@@ -510,3 +510,40 @@ test("wide metadata does not extend the span or reorder interleaved solves", () 
   );
   clear_analysis();
 });
+
+test("rolling 30-day summaries match explicit Rust ranges across leap day in reverse order", async () => {
+  const { localCalendar, adjacent, isoDay } = await import("../js/stats.js");
+  const rows = Array.from({ length: 61 }, (_, i) => [
+    [i % 14 === 0 ? -1 : i % 3 === 0 ? 2000 : 0, 10000 + i],
+    "",
+    "",
+    new Date(2024, 0, i + 1, 12).getTime() / 1000,
+  ]).reverse();
+  for (const dnf of [false, true]) {
+    try {
+      start(
+        `${dnf ? "dnfasok\n" : ""}recent(2024-02-01,2024-03-01)\nrecent(2024-01-02,2024-01-31)`,
+        rows,
+      );
+      const group = JSON.parse(report_session(0));
+      const [feb, jan] = group.sections.map((s) => s.summary);
+      const range = { kind: "recent", uid: "recent:last-30" };
+      group.sections = [range];
+      localCalendar({ dnf, groups: [group] });
+      assert.deepEqual(range.summary, feb);
+      const { current, previous } = adjacent(group, "last-30", dnf);
+      assert.deepEqual([previous.from, previous.to, current.from, current.to].map(isoDay), [
+        "2024-01-02",
+        "2024-01-31",
+        "2024-02-01",
+        "2024-03-01",
+      ]);
+      assert.deepEqual(
+        [previous.total, previous.mean, current.total, current.mean],
+        [30, jan.mean, 30, feb.mean],
+      );
+    } finally {
+      clear_analysis();
+    }
+  }
+});

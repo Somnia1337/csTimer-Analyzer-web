@@ -348,3 +348,84 @@ test("restore corrects stale bounds even in the same timezone and preserves lega
   assert.equal(read(2).miss, true);
   assert.deepEqual(read(3), { number: 3, miss: false, time: 14002, plus: true });
 });
+
+test("rolling calendar windows follow the latest local day across DST, imports and restored zones", async () => {
+  const { localCalendar } = await import("../js/stats.js");
+  const prior = process.env.TZ;
+  try {
+    process.env.TZ = "America/New_York";
+    const stamp = (s) => Date.parse(s) / 1000;
+    const data = fixture();
+    data.config.trend = [];
+    data.config.group = [];
+    data.config.recent = [{ key: "last-7" }, { key: "last-30" }];
+    const g = data.groups[0];
+    g.sections = [];
+    g.dates = [
+      "2025-03-10T03:30Z",
+      "2025-03-03T05:00Z",
+      "2025-03-03T04:59Z",
+      "2025-02-24T06:00Z",
+    ].map(stamp);
+    g.summary.count = 4;
+    g.singles = [13000, null, 11000, 10000];
+    g.dnfs = [2];
+    g.failed = [8000];
+    g.plus = [1];
+    data.zone = process.env.TZ;
+    const report = localCalendar(normalizeSnapshot(data));
+    const [week, month] = report.groups[0].sections;
+    assert.equal(week.summary.count, 2);
+    assert.equal(week.summary.plus, 1);
+    assert.equal(week.summary.dnf, 1);
+    assert.equal(month.summary.count, 4);
+    const { previous, current } = adjacent(g, "last-7");
+    assert.deepEqual([previous.total, current.total, current.days], [2, 2, 2]);
+    process.env.TZ = "UTC";
+    localCalendar(report);
+    assert.equal(week.summary.count, 1);
+    assert.equal(week.summary.mean, 13000);
+    g.dates.push(stamp("2026-01-02T10:00Z"));
+    g.singles.push(9000);
+    g.summary.count++;
+    const imported = localCalendar(normalizeSnapshot(data)).groups[0];
+    assert.equal(imported.sections[0].summary.mean, 9000);
+    assert.equal(imported.sections[1].summary.count, 1);
+    data.config.recent = [{ key: "last-8" }];
+    assert.throws(() => normalizeSnapshot(data));
+  } finally {
+    if (prior === undefined) delete process.env.TZ;
+    else process.env.TZ = prior;
+  }
+});
+
+test("flat and cached example previews preserve penalties, zeroes and per-session timestamps", async () => {
+  const { expandPreview, omitted } = await import("../js/example.js");
+  const stamp = 1704110400;
+  for (const flat of [false, true]) {
+    const pair = (ms, delta) => (flat ? [ms, delta] : [[ms, delta]]);
+    const sample = {
+      deltaSeconds: true,
+      session1: [
+        ...pair(12000, stamp),
+        ...pair(0, 0),
+        [[-1, 13000], "U", "memo", -3],
+        ...pair(15500, 8),
+      ],
+      session2: [[[2000, 10000], "R", "", stamp]],
+      properties: { sessionData: "{}" },
+    };
+    const expected = {
+      session1: [
+        [[0, 12000], omitted, "", stamp],
+        [[0, 0], omitted, "", stamp],
+        [[-1, 13000], "U", "memo", stamp - 3],
+        [[0, 15500], omitted, "", stamp + 5],
+      ],
+      session2: [[[2000, 10000], "R", "", stamp]],
+      properties: { sessionData: "{}" },
+    };
+    assert.deepEqual(expandPreview(sample), expected);
+    assert.deepEqual(expandPreview(sample), expected);
+  }
+});

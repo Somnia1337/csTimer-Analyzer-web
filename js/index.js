@@ -31,7 +31,7 @@ import {
   undoRemoval,
   viewAction,
 } from "./scripts.js";
-import { defaults } from "./series.js";
+import { defaults, derived } from "./series.js";
 import { beforeChange, moveRange, normalizeSnapshot } from "./state.js";
 import { localCalendar, singles } from "./stats.js";
 import { $, validateFile } from "./ui-manager.js";
@@ -343,7 +343,7 @@ async function docs(action) {
 }
 
 function manageSeries(kind, index) {
-  const localRate = kind === "trend" && report.groups.every(singles);
+  const localStats = report.groups.every(singles);
   seriesDialog(
     kind,
     report.config[kind],
@@ -351,7 +351,7 @@ function manageSeries(kind, index) {
       rank: report.groups[groupIndex].rank,
       name: report.groups[groupIndex].name,
       summary: report.groups[groupIndex].summary,
-      localRate,
+      localStats,
       from: report.groups[groupIndex].from,
       to: report.groups[groupIndex].to,
     },
@@ -364,14 +364,14 @@ function manageSeries(kind, index) {
       else entries.push(item);
       const next = { ...config, [kind]: entries },
         change = { kind, item, previous };
-      if (item.key.startsWith("sr") && localRate) {
+      if (derived(item.key) && localStats) {
         dlg.close();
         queue = queue
           .then(async () => {
             $("main").ariaBusy = "true";
             try {
               await publish(
-                normalizeSnapshot({ ...beforeChange(report, change), config: next }),
+                localCalendar(normalizeSnapshot({ ...beforeChange(report, change), config: next })),
                 filename,
                 {
                   reset: false,

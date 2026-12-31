@@ -48,42 +48,15 @@ async function resource(path) {
   return response.text();
 }
 
-// Data modules have no relative base URL. Give sibling imports stable bare names.
-async function viewerModules() {
-  const names = [
-    "charts",
-    "constants",
-    "dialogs",
-    "error-handler",
-    "example",
-    "locale",
-    "scripts",
-    "series",
-    "state",
-    "stats",
-    "ui-manager",
-    "export/viewer",
-  ];
-  const entries = await Promise.all(
-    names.map(async (name) => {
-      const source = await resource(`../${name}.js`);
-      const code = source.replaceAll(/from "\.\.?\//g, 'from "viewer/');
-      const bytes = new TextEncoder().encode(code);
-      let binary = "";
-      for (let i = 0; i < bytes.length; i += 8192)
-        binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-      return [`viewer/${name}.js`, `data:text/javascript;base64,${btoa(binary)}`];
-    }),
-  );
-  return { imports: Object.fromEntries(entries) };
-}
-
 export async function htmlReport(report, selected, options) {
-  const [data, modules, css] = await Promise.all([
+  const version = $("main").dataset.version;
+  const [data, viewer, css] = await Promise.all([
     snapshot(report, selected, options),
-    viewerModules(),
+    resource(`../../assets/viewer.js?v=${encodeURIComponent(version)}`),
     resource("../../css/style.css"),
   ]);
+  if (!viewer.startsWith(`// csTimer viewer ${version}\n`))
+    throw new Error("Viewer version mismatch");
   const light = document.documentElement.classList.contains("light");
   return new Blob(
     [
@@ -91,7 +64,7 @@ export async function htmlReport(report, selected, options) {
 <html lang="${locale}" class="${light ? "light" : ""}">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>csTimer Analyzer</title>
 <style>${css}
 footer, [data-act="import"], [data-act="export"], [data-act="help"], [data-act="moves"], [data-act="info"],
@@ -99,11 +72,10 @@ footer, [data-act="import"], [data-act="export"], [data-act="help"], [data-act="
 ${options.notes ? "" : '[data-id="notes"]{display:none}'}
 .tool .icon[data-act="theme"]{display:flex}
 </style>
-<main id="main" data-version="${safe($("main").dataset.version)}">请用现代浏览器打开此文件并启用 JavaScript。Open this file in a modern browser with JavaScript enabled.</main>
+<main id="main" data-version="${safe(version)}">请用现代浏览器打开此文件并启用 JavaScript。Open this file in a modern browser with JavaScript enabled.</main>
 <dialog id="modal" aria-labelledby="dialogTitle"></dialog>
 <script type="application/json" id="snapshot">${JSON.stringify(data).replaceAll("<", "\\u003c")}</script>
-<script type="importmap">${JSON.stringify(modules)}</script>
-<script type="module">import "viewer/export/viewer.js";</script></html>`,
+<script type="module">${viewer}</script></html>`,
     ],
     { type: "text/html;charset=utf-8" },
   );

@@ -86,7 +86,8 @@ compact.deltaSeconds = true;
 for (const [key, rows] of Object.entries(compact)) {
   if (!/^session\d+$/.test(key)) continue;
   let stamp = 0;
-  for (const [i, row] of rows.entries()) {
+  const packed = [];
+  for (const row of rows) {
     const time = row[3];
     assert.ok(Number.isSafeInteger(time));
     row[3] = time - stamp;
@@ -99,8 +100,10 @@ for (const [key, rows] of Object.entries(compact)) {
       row[1] === omitted &&
       row[2] === ""
     )
-      rows[i] = [row[0][1], row[3]];
+      packed.push(row[0][1], row[3]);
+    else packed.push(row);
   }
+  compact[key] = packed;
 }
 const light = JSON.stringify(compact);
 const expanded = expandPreview(JSON.parse(light));

@@ -12,7 +12,7 @@ import init, {
 import { AppError } from "./error-handler.js";
 import { expandPreview, omitted } from "./example.js";
 import { diagnostic, locale, setLanguage, t } from "./locale.js";
-import { analysisOptions } from "./series.js";
+import { analysisOptions, derived } from "./series.js";
 import { applies, normalizeSnapshot, retained } from "./state.js";
 import { localCalendar } from "./stats.js";
 
@@ -107,7 +107,7 @@ async function analyze({ config, file, sample, base, change }, progress) {
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const delta =
     change &&
-    !change.item.key.startsWith("sr") &&
+    !derived(change.item.key) &&
     sourceId &&
     base?.schema === 1 &&
     base.sourceId === sourceId &&

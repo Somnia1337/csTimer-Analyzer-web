@@ -1,6 +1,7 @@
 import { t } from "./locale.js";
 import { seriesName } from "./series.js";
 import { applies, uid, visible } from "./state.js";
+import { rolling } from "./stats.js";
 import { $, btn, fmt, icon, num, pad, safe, short } from "./ui-manager.js";
 export const dlg = $("modal");
 export function modal(title, body, wide = false) {
@@ -202,6 +203,7 @@ function recentFields(items, group, previous) {
     ["count", t("按次数", "Count")],
     ["percent", t("按比例", "Percent")],
     ["date", t("按日期", "Dates")],
+    ["rolling", t("滚动", "Rolling")],
   ];
   return {
     title: t("新增近期口径", "Add recent range"),
@@ -209,6 +211,9 @@ function recentFields(items, group, previous) {
     types,
     fields: `${slider("count", t("复原次数", "Solves"), 1, max, 1, count, counts)}
     ${slider("percent", t("复原比例", "Percentage of solves"), 1, 100, 1, 5, [5, 10, 20, 50])}
+    <div id="rollingRow" class="row scope">
+      ${[7, 30].map((n) => `<label class="toggle"><input type="radio" name="days" value="${n}" ${n === 7 ? "checked" : ""}>${seriesName({ key: `last-${n}` }, "recent")}</label>`).join("")}
+    </div>
     <div id="dateRow">
       <div class="dateFields">
         <label>${t("开始日期", "Start date")}<input type="date" id="start" max="9999-12-31" value="${date(group.from)}"></label>
@@ -236,6 +241,13 @@ function recentFields(items, group, previous) {
         t("按本地日期统计，包含开始和结束当天。", "Include both dates in your local time zone."),
       ],
       [
+        types[3][1],
+        t(
+          "截至每组最后练习日，含当天。导入新成绩后，起止日期一起滚动。",
+          "Count back from each session’s last practice day, inclusive. Both dates move with new solves.",
+        ),
+      ],
+      [
         t("最新", "Latest"),
         t(
           "从开始日期统计到每个分组的最后一次复原。导入新成绩后，结束日期随之更新。",
@@ -247,6 +259,7 @@ function recentFields(items, group, previous) {
       for (const [key] of types) $(`${key}Row`).hidden = key !== type;
       const latest = $("latest").checked;
       $("end").disabled = latest;
+      if (type === "rolling") return { item: { key: `last-${$("statForm").elements.days.value}` } };
       if (type === "count") return { item: { key: $("count").value } };
       if (type === "percent") return { item: { key: `${$("percent").value}%` } };
       const start = $("start").value,
@@ -294,7 +307,10 @@ export function seriesDialog(kind, entries, group, needsFile, apply, index) {
       if ($(`${id}Exact`)) $(`${id}Exact`).value = n;
     };
     if (kind === "recent") {
-      if (key.includes("-")) {
+      if (rolling(key)) {
+        type = "rolling";
+        form.elements.days.value = key.slice(5);
+      } else if (key.includes("-")) {
         type = "date";
         const [start, end] = key.split(",");
         $("start").value = start;
@@ -321,7 +337,7 @@ export function seriesDialog(kind, entries, group, needsFile, apply, index) {
       button.setAttribute("aria-pressed", button.dataset.type === type);
     const result = read(type);
     const local = editing ? Boolean(previous.scope) : $("onlyGroup").checked;
-    const requires = needsFile && !(type === "sr" && group.localRate);
+    const requires = needsFile && !((type === "sr" || type === "rolling") && group.localStats);
     submit.textContent = editing
       ? requires
         ? t("选择文件并保存", "Choose file and save")

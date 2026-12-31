@@ -14,6 +14,7 @@ import {
 import {
   adjacent,
   day,
+  isoDay,
   legacyQuartiles,
   pbWindow,
   singles,
@@ -32,6 +33,8 @@ let loading = true,
   undo,
   section = "trend",
   query = "",
+  noteState = "",
+  backNote,
   page = 0,
   range = 0,
   choice = {},
@@ -57,11 +60,12 @@ export function show(
   filename = label;
   // Reordered imports keep the original session, regardless of its display rank.
   groupIndex = sessionIndex(data.groups, previous);
+  backNote = null;
   if (reset) {
     section = "trend";
     choice = {};
     expanded.clear();
-    query = "";
+    query = noteState = "";
     page = range = 0;
   }
   if (selection) Object.assign(choice, selection);
@@ -332,6 +336,7 @@ function renderPanel(temporary) {
     b.setAttribute("aria-pressed", b.dataset.id === section);
   });
   const all = sectionsOf(section);
+  if (backNote && !choice.trend) temporary = true;
   if (temporary)
     all.push({ kind: "trend", key: "single", scale: 1, values: singles(currentGroup()) });
   if (section === "notes") return notes(all[0]?.rows ?? []);
@@ -371,6 +376,8 @@ function renderPanel(temporary) {
       t(" 个有效成绩", " valid scores") +
       "</small>";
   let body = `<div class="sides toolbar">${controls}${rhs}</div>`;
+  if (backNote)
+    body += `<button class="textbtn" data-act="backNotes">${icon("left")}${t("返回注释", "Back to comments")} #${num(backNote)}</button>`;
   const insufficient = count < s.scale;
   const valid = s.values?.some((v) => v != null) || s.bins?.length || s.rows?.length;
   if (!valid) {
@@ -526,7 +533,7 @@ function recent(sections) {
     "拖动排序，也可使用上下方向键",
     "Drag to reorder or use the up and down arrow keys",
   );
-  const rows = sections.map(({ summary, incomplete }, i) => {
+  const rows = sections.map(({ summary, incomplete, period }, i) => {
     const item = entries[i];
     const label = seriesName(item, "recent"),
       count = summary?.count || 0;
@@ -540,9 +547,15 @@ function recent(sections) {
         : `<p>${noSolves(item.key)}</p>`;
     const shortfall = Number(item.key) > count;
     const open = expanded.has(item.key);
+    const periodLabel = period
+      ? `${isoDay(period.start)} – ${isoDay(period.end)} · ${t("练习 ", "Active ")}${period.days}${t(" 天", " days")} · `
+      : "";
     const total = incomplete
       ? "—"
-      : (shortfall ? t("本组仅 ", "Only ") : "") + num(count) + t(" 条记录", " records");
+      : periodLabel +
+        (shortfall ? t("本组仅 ", "Only ") : "") +
+        num(count) +
+        t(" 条记录", " records");
     return `<section class="range${item.scope ? " scoped" : ""}" data-index="${i}">
       <div class="rangeTitle">
         <div class="row rangeLabel"><h3>${safe(label)}</h3><small>${total}</small></div>
@@ -585,6 +598,7 @@ function records(rows, pbs = null) {
           <dt>${t("打乱", "Scramble")}</dt><dd>${deferred ? `<code data-solve="${Number(r.i)}"></code>` : `<code>${safe(r.scr || "—")}</code>`}</dd>
           ${r.msg ? `<dt>${t("注释", "Note")}</dt><dd>${safe(r.msg)}</dd>` : ""}
         </dl>
+        ${!pbs && singles(currentGroup()) ? `<button class="textbtn" data-act="noteLocate" data-id="${Number(r.i)}">${t("在趋势中定位", "Locate in Trends")}</button>` : ""}
         ${pbs?.scale > 1 ? `<button class="textbtn" data-act="window" data-id="${Number(r.i)}">${t(`查看这 ${pbs.scale} 次`, `View ${pbs.scale} solves`)}</button>` : ""}
       </details>`;
     })
@@ -595,17 +609,30 @@ function notes(rows) {
     $("panel").innerHTML = empty(t("这个分组还没有注释。", "No comments in this session."));
     return;
   }
-  $("panel").innerHTML =
-    '<div class="sides toolbar"><input type="search" class="noteSearch" id="searchNotes" placeholder="' +
-    t("搜索注释或打乱", "Search comments or scrambles") +
-    '"><small id="results"></small></div><div id="notes"></div><div id="pageStatus" class="sr" role="status" aria-atomic="true"></div>';
+  const filters = [
+    ["", t("有注释的记录", "Commented solves")],
+    ["Ok", "OK"],
+    ["+2", "+2"],
+    ["DNF", "DNF"],
+  ];
+  $("panel").innerHTML = `<div class="sides toolbar">
+      <input type="search" class="noteSearch" id="searchNotes" placeholder="${t("搜索注释或打乱", "Search comments or scrambles")}">
+      ${optionsRow(filters, noteState, "noteFilter")}
+      <small id="results" aria-live="polite"></small>
+    </div><div id="notes"></div><div id="pageStatus" class="sr" role="status" aria-atomic="true"></div>`;
   const input = $("searchNotes");
   input.value = query;
   function filter() {
+    const keyword = query.toLowerCase();
     const visible = rows
-      .filter((r) => `${r.msg} ${r.scr}`.toLowerCase().includes(query.toLowerCase()))
+      .filter(
+        (r) =>
+          (!noteState || r.state === noteState) &&
+          `${r.msg ?? ""} ${r.scr ?? ""}`.toLowerCase().includes(keyword),
+      )
       .reverse();
     const pages = Math.ceil(visible.length / 15);
+    page = Math.max(0, Math.min(page, pages - 1));
     $("results").textContent = num(visible.length) + t(" 条注释", " comments");
     $("notes").innerHTML = !visible.length
       ? empty(t("没有匹配的记录。", "No matches."))
@@ -639,7 +666,8 @@ function notes(rows) {
 export function jump(i) {
   expanded.clear();
   groupIndex = (i + report.groups.length) % report.groups.length;
-  query = "";
+  backNote = null;
+  query = noteState = "";
   page = 0;
   $("modal").close();
   render();
@@ -666,18 +694,40 @@ export function viewAction(action, v) {
     case "window":
       openWindow(+v);
       break;
+    case "noteFilter":
+      noteState = v;
+      page = 0;
+      panel();
+      document.querySelector("[data-act=noteFilter].selected").focus({ preventScroll: true });
+      break;
+    case "backNotes": {
+      section = "notes";
+      const number = backNote;
+      backNote = null;
+      panel();
+      const button = $("notes").querySelector(`[data-act=noteLocate][data-id="${number}"]`);
+      if (button) {
+        button.closest("details").open = true;
+        button.focus();
+      }
+      break;
+    }
+    case "noteLocate":
     case "locate": {
       $("modal").close();
-      const stat = activePB();
+      const key = action === "locate" ? activePB().key : "single";
+      if (action === "noteLocate") backNote = +v;
       const trends = sectionsOf("trend");
-      const target =
-        trends.find((s) => s.key === stat.key) ?? trends.find((s) => s.key === "single");
+      const target = trends.find((s) => s.key === key) ?? trends.find((s) => s.key === "single");
       section = "trend";
       range = 0;
       choice.trend = target?.uid;
       panel(!target);
-      $("canvas")?.focus();
-      $("canvas")?.pin(+v - 1);
+      const canvas = $("canvas");
+      if (canvas) {
+        canvas.focus();
+        canvas.pin(+v - 1);
+      } else if (backNote) document.querySelector("[data-act=backNotes]").focus();
       break;
     }
     case "day": {
@@ -699,9 +749,11 @@ export function viewAction(action, v) {
       break;
 
     case "tab":
+      if (v === "notes" && backNote) return viewAction("backNotes");
+      backNote = null;
       section = v;
       page = 0;
-      query = "";
+      query = noteState = "";
       panel();
       break;
     case "choose": {
@@ -758,11 +810,10 @@ function comparison(key, index) {
   const { previous: a, current: b } = result;
   const none = t("无练习记录", "No practice records");
   if (!a || !b) return `${!b ? t("本段", "Current") : t("上一段", "Previous")} · ${none}`;
-  const date = (d) => new Date(d * 86400000).toISOString().slice(0, 10);
   const span = (r) => {
     const numbers = `#${num(r.first)}–${num(r.last)}`;
     if (!currentGroup().dates) return numbers;
-    const dates = r.from === r.to ? date(r.from) : `${date(r.from)} – ${date(r.to)}`;
+    const dates = r.from === r.to ? isoDay(r.from) : `${isoDay(r.from)} – ${isoDay(r.to)}`;
     return r.last - r.first + 1 === r.total
       ? `${numbers} · ${dates}`
       : `${dates} · ${num(r.total)}${t(" 条记录", " solves")}`;

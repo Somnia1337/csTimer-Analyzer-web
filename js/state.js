@@ -1,3 +1,4 @@
+import { rolling } from "./stats.js";
 // Report transformations have no DOM or storage dependencies.
 export const kinds = ["trend", "group", "pb", "recent"];
 // A scope follows the displayed number, even when the csTimer storage key changes.
@@ -29,7 +30,7 @@ function normalizeItem(kind, item) {
   const { key, interval } = item;
   check(typeof key === "string");
   if (kind === "recent") {
-    if (!/^(?:[1-9]\d*|(?:[1-9]\d?|100)%)$/.test(key)) {
+    if (!rolling(key) && !/^(?:[1-9]\d*|(?:[1-9]\d?|100)%)$/.test(key)) {
       const dates = key.split(",");
       check(dates.length <= 2 && dates.every(validDate) && dates[0] <= dates.at(-1));
     }
@@ -179,6 +180,12 @@ export function normalizeSnapshot(data) {
       check(group.singles || byId.has("trend:single"));
       const id = `trend:${key}`;
       byId.set(id, { kind: "trend", uid: id, key, scale: Number(key.slice(2)) });
+    }
+    // localCalendar computes relative periods from this session's timestamps.
+    for (const { key } of visible(config.recent, group)) {
+      const id = `recent:${key}`;
+      if (rolling(key) && !byId.has(id))
+        byId.set(id, { kind: "recent", uid: id, key, summary: null });
     }
     check(byId.size === expected.size);
     const normalized = { ...group };

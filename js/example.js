@@ -10,15 +10,20 @@ export function expandPreview(sample) {
     for (const [key, rows] of Object.entries(sample)) {
       if (!/^session\d+$/.test(key)) continue;
       let stamp = 0;
-      for (const [i, row] of rows.entries()) {
+      const expanded = [];
+      for (let i = 0; i < rows.length; i++) {
+        // Plain solves are consecutive numbers. Cached previews used nested pairs.
+        const row = typeof rows[i] === "number" ? [rows[i], rows[++i]] : rows[i];
         if (row.length === 2) {
           stamp += row[1];
-          rows[i] = [[0, row[0]], omitted, "", stamp];
+          expanded.push([[0, row[0]], omitted, "", stamp]);
         } else {
           stamp += row[3];
           row[3] = stamp;
+          expanded.push(row);
         }
       }
+      sample[key] = expanded;
     }
     delete sample.deltaSeconds;
   }

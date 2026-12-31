@@ -5,7 +5,18 @@ const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("node:path");
 
-const { readFileSync, writeFileSync, mkdtempSync, unlinkSync, rmdirSync } = require("node:fs");
+const { execFileSync } = require("node:child_process");
+const {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  rmSync,
+  readFileSync,
+  writeFileSync,
+  mkdtempSync,
+  unlinkSync,
+  rmdirSync,
+} = require("node:fs");
 const { tmpdir } = require("node:os");
 const { pathToFileURL } = require("node:url");
 const root = path.resolve(__dirname, "..");
@@ -45,7 +56,8 @@ async function openPage(t, setup, beforeLoad, { real = false, context, base = or
     const url = route.request().url();
     if (!url.startsWith(base)) return route.abort();
     const file = path.resolve(root, new URL(url).pathname.slice(new URL(base).pathname.length));
-    return file.startsWith(root + path.sep) ? route.fulfill({ path: file }) : route.abort();
+    if (!file.startsWith(root + path.sep)) return route.abort();
+    return existsSync(file) ? route.fulfill({ path: file }) : route.fulfill({ status: 404 });
   });
   if (!real)
     await page.route("**/assets/example/preview.json", (route) =>
@@ -2310,6 +2322,7 @@ test("HTML export opens from disk offline and strips private fields before seria
   assert.equal(await offline.innerText("h1"), meta[1].name);
   assert.equal(await offline.evaluate(() => window.injected), undefined);
   assert.equal(await offline.isVisible("[data-act=add]"), false);
+  assert.equal(await offline.isVisible("#nav [data-id=notes]"), false);
   await offline.press("#canvas", "End");
   assert.match(await offline.innerText("#tip"), /#500/);
   await offline.click("[data-id=group]");
@@ -2415,31 +2428,41 @@ test("PNG export preserves pin, uses selected dimensions, and leaves the interac
   }
 });
 
-test("export loads on demand under a subpath and retries missing viewer resources", async (t) => {
-  const requests = [];
-  const base = `${origin}csTimer-Analyzer-web/`;
-  const page = await openPage(t, null, (p) => p.on("request", (r) => requests.push(r.url())), {
-    base,
-    real: true,
+for (const base of [origin, `${origin}csTimer-Analyzer-web/`]) {
+  test(`export loads on demand, applies styles and retries missing viewer resources at ${base}`, async (t) => {
+    const requests = [];
+    const page = await openPage(t, null, (p) => p.on("request", (r) => requests.push(r.url())), {
+      base,
+      real: true,
+    });
+    await page.waitForSelector("#canvas");
+    assert.ok(!requests.some((url) => /\/export\/|export\.css|report\.js|viewer\.js/.test(url)));
+    const styles = page.waitForResponse(`${base}css/export.css`);
+    await page.click("[data-act=export]");
+    const css = await styles;
+    assert.ok(css.ok(), `${css.url()} returned ${css.status()}`);
+    await page.waitForFunction(() => {
+      const list = document.querySelector(".exportSessions");
+      return (
+        list && getComputedStyle(list).overflowY === "auto" && list.scrollHeight > list.clientHeight
+      );
+    });
+    assert.ok(!requests.some((url) => url.includes("viewer.js")));
+    await page.route("**/assets/viewer.js*", (r) => r.abort(), { times: 1 });
+    await page.click("#saveExport");
+    await page.waitForSelector("#modalError:not(:empty)");
+    assert.ok(await page.isEnabled("#saveExport"));
+    await page.click("#allGroups");
+    const html = (await downloadExport(page)).toString();
+    assert.equal(JSON.parse(html.match(/id="snapshot">(.+?)<\/script>/s)[1]).groups.length, 14);
+    assert.ok(
+      requests.includes(
+        `${base}assets/viewer.js?v=${await page.getAttribute("#main", "data-version")}`,
+      ),
+    );
+    assert.ok(requests.every((url) => !url.startsWith(origin) || url.startsWith(base)));
   });
-  await page.waitForSelector("#canvas");
-  assert.ok(
-    !requests.some(
-      (url) =>
-        url.includes("/export/") || url.endsWith("/export.css") || url.endsWith("/report.js"),
-    ),
-  );
-  await page.click("[data-act=export]");
-  await page.route("**/export/viewer.js", (r) => r.abort(), { times: 1 });
-  await page.click("#saveExport");
-  await page.waitForSelector("#modalError:not(:empty)");
-  assert.ok(await page.isEnabled("#saveExport"));
-  await page.click("#allGroups");
-  const html = (await downloadExport(page)).toString();
-  assert.equal(JSON.parse(html.match(/id="snapshot">(.+?)<\/script>/s)[1]).groups.length, 14);
-  assert.ok(requests.includes(`${base}css/export.css`));
-  assert.ok(requests.every((url) => !url.startsWith(origin) || url.startsWith(base)));
-});
+}
 
 test("alias diagnostics identify the skipped key across languages and reload", async (t) => {
   const p = await openPage(t);
@@ -2687,4 +2710,212 @@ test("PNG bounds use only displayed solves even with reversed and interior dates
   assert.ok((await p.innerText(".dates")).includes("2024.01.02 – 2024.01.13"));
   await p.click('[data-act=range][data-id="0"]');
   await preview("2024.01.02 – 2024.01.13");
+});
+
+test("rolling days show the full local span and respect offline date privacy", async (t) => {
+  const context = await browser.newContext({ timezoneId: "Asia/Shanghai" });
+  t.after(() => context.close());
+  const p = await openPage(t, null, null, { context, real: true });
+  await p.click("[data-id=recent]");
+  await p.click(".add");
+  await p.click("[data-type=rolling]");
+  await confirmStat(p);
+  const row = p.locator(".range").first();
+  assert.match(await row.innerText(".rangeLabel"), /近 7 天.*\d{4}-\d\d-\d\d.*4 天.*54 条记录/s);
+  await row.hover();
+  await row.locator("[data-act=adjacent]").click();
+  assert.match(await row.innerText(".adjacent"), /84/);
+  const cells = await row.locator("tbody tr").first().locator("td").allTextContents();
+  assert.deepEqual(cells.slice(0, 2), ["6", "4"]);
+  await p.reload();
+  await p.click("[data-id=recent]");
+  assert.match(await row.innerText(".rangeLabel"), /54 条记录/);
+  await row.hover();
+  await row.locator("[data-act=edit]").click();
+  await p.check("#rollingRow [value='30']");
+  await confirmStat(p);
+  assert.match(await row.innerText("h3"), /30 天/);
+  await p.click("[data-act=export]");
+  await p.uncheck("[name=dates]");
+  const file = await downloadExport(p);
+  const snapshot = JSON.parse(file.toString().match(/id="snapshot">(.+?)<\/script>/s)[1]);
+  assert.ok(snapshot.config.recent.every((x) => !x.key.includes("-")));
+  assert.ok(
+    snapshot.groups.every((g) => g.sections.every((s) => !s.uid?.startsWith("recent:last-"))),
+  );
+  const offline = await openOffline(t, file);
+  await offline.click("[data-id=recent]");
+  assert.equal(await offline.locator(".range").count(), 2);
+});
+
+test("filtered comments locate a solve and return to the same comment without a singles tag", async (t) => {
+  const p = await openPage(t);
+  const data = practice(Array(38).fill(1));
+  for (const [i, row] of data.session1.entries()) {
+    row[0][0] = i === 0 ? -1 : i === 1 ? 0 : 2000;
+    row[2] = i === 37 ? "" : i === 36 ? "skip" : "turn";
+  }
+  await loadFixture(p, data, "notes.txt");
+  await p.locator("[data-act=choose]").first().hover();
+  await p.locator("[data-act=remove]").first().click();
+  await p.waitForSelector(".undo");
+  async function roundTrip(page) {
+    await page.click("[data-id=notes]");
+    await page.fill("#searchNotes", "turn");
+    const filter = page.locator("[data-act=noteFilter]");
+    await filter.filter({ hasText: "DNF" }).click();
+    assert.equal(await page.innerText("#notes summary small"), "#1");
+    await page.fill("#searchNotes", "missing");
+    assert.equal(await page.locator("#notes summary").count(), 0);
+    await page.fill("#searchNotes", "turn");
+    await filter.filter({ hasText: "OK" }).click();
+    assert.equal(await page.innerText("#notes summary small"), "#2");
+    await filter.filter({ hasText: "+2" }).click();
+    assert.equal(await page.innerText("#results"), "34 条注释");
+    await page.click('.pager [data-id="1"]');
+    const item = page.locator("#notes details").nth(2);
+    await item.locator("summary").click();
+    await item.locator("[data-act=noteLocate]").click();
+    assert.match(await page.innerText("#tip"), /#19\b/);
+    await page.click("[data-act=backNotes]");
+    assert.equal(await page.inputValue("#searchNotes"), "turn");
+    assert.equal(await page.innerText("[data-act=noteFilter].selected"), "+2");
+    assert.equal(await page.innerText(".pager span"), "2 / 3");
+    assert.equal(await page.innerText("#notes details[open] summary small"), "#19");
+    assert.ok(
+      await item.locator("[data-act=noteLocate]").evaluate((el) => el === document.activeElement),
+    );
+  }
+  await roundTrip(p);
+  await p.click("[data-act=export]");
+  await p.check("[name=notes]");
+  await roundTrip(await openOffline(t, await downloadExport(p)));
+});
+
+test("offline viewer bundles indirect single-quoted imports and rejects missing or stale dependencies", async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "viewer-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  cpSync(path.join(root, "js"), path.join(dir, "js"), { recursive: true });
+  cpSync(path.join(root, "index.html"), path.join(dir, "index.html"));
+  mkdirSync(path.join(dir, "assets"));
+  const build = (...args) =>
+    execFileSync(process.execPath, [path.join(root, "tools/viewer.mjs"), ...args], {
+      cwd: dir,
+      stdio: "pipe",
+    });
+  const file = path.join(dir, "js/export/viewer.js");
+  const dependency = path.join(dir, "js/probe.js");
+  writeFileSync(file, `import './probe.js';\n${readFileSync(file, "utf8")}`);
+  writeFileSync(path.join(dir, "js/export/probe.js"), "import '../probe.js';");
+  writeFileSync(dependency, "document.body.dataset.probe='bundled';");
+  build();
+  build("--check");
+  const p = await openPage(t);
+  await p.route("**/assets/viewer.js*", (r) =>
+    r.fulfill({ path: path.join(dir, "assets/viewer.js") }),
+  );
+  await p.click("[data-act=export]");
+  const offline = await openOffline(t, await downloadExport(p));
+  assert.equal(await offline.getAttribute("body", "data-probe"), "bundled");
+  await offline.waitForSelector("#canvas");
+  writeFileSync(dependency, "document.body.dataset.probe='changed';");
+  assert.throws(() => build("--check"), /Stale offline viewer/);
+  unlinkSync(dependency);
+  assert.throws(() => build("--check"), /Could not resolve/);
+});
+
+test("rolling range survives a new local file, dates include year boundaries and ignored gaps", async (t) => {
+  const p = await openPage(t);
+  await loadFixture(p, practice([1, 4, 2]), "first.txt");
+  await p.click("[data-id=recent]");
+  await p.click(".add");
+  await p.click("[data-type=rolling]");
+  await confirmStat(p);
+  const label = p.locator(".rangeLabel").first();
+  assert.match(await label.innerText(), /2023-12-29 – 2024-01-04.*3 天.*3 条记录/s);
+  await loadFixture(p, practice([1, 4, 2, 50, 47]), "later.txt");
+  await p.click("[data-id=recent]");
+  assert.match(await label.innerText(), /2024-02-13 – 2024-02-19.*2 天.*2 条记录/s);
+  await p.click("[data-act=export]");
+  const offline = await openOffline(t, await downloadExport(p));
+  await offline.click("[data-id=recent]");
+  assert.equal(await offline.innerText(".rangeLabel"), await label.innerText());
+});
+
+test("a scoped 30-day range survives deletion, undo and reload without leaking to other sessions", async (t) => {
+  const p = await openPage(t);
+  await p.click("nav [data-id=recent]");
+  await p.click(".add");
+  await p.click("[data-type=rolling]");
+  await p.check("#rollingRow [value='30']");
+  await p.check("#onlyGroup");
+  await confirmStat(p);
+  const row = p.locator(".range.scoped");
+  assert.match(await row.innerText(), /近 30 天.*500 条记录/s);
+  await p.click("[data-act=next]");
+  assert.equal(await row.count(), 0);
+  await p.click("[data-act=prev]");
+  await row.hover();
+  await row.locator("[data-act=edit]").click();
+  assert.ok(await p.isDisabled("#onlyGroup"));
+  assert.ok(await p.isChecked("#rollingRow [value='30']"));
+  await p.click(".deleteStat");
+  await p.waitForSelector(".undo");
+  assert.equal(await row.count(), 0);
+  await p.click("[data-act=undo]");
+  await p.waitForSelector("main[aria-busy=false]");
+  await p.reload();
+  await p.click("nav [data-id=recent]");
+  assert.match(await row.innerText(), /近 30 天.*500 条记录/s);
+  await p.click("[data-act=next]");
+  assert.equal(await row.count(), 0);
+});
+
+test("keyboard navigation returns to a DNF comment without a chart and clears filters on session change", async (t) => {
+  const p = await openPage(t);
+  const data = fixture();
+  data.session1 = data.session6.map((row, i) => [row[0], "U", i === 1 ? "blind" : "other", row[3]]);
+  data.session2[0][2] = "next";
+  await loadFixture(p, data, "blind.txt");
+  await p.click("nav [data-id=notes]");
+  await p.fill("#searchNotes", "blind");
+  await p.press("[data-act=noteFilter][data-id=DNF]", "Enter");
+  await p.press("#notes summary", "Enter");
+  await p.press("[data-act=noteLocate]", "Enter");
+  assert.ok(await p.isVisible("[data-act=backNotes]:focus"));
+  await p.press("nav [data-id=notes]", "Enter");
+  assert.equal(await p.inputValue("#searchNotes"), "blind");
+  assert.equal(await p.innerText("[data-act=noteFilter].selected"), "DNF");
+  assert.equal(await p.innerText("#notes details[open] summary small"), "#2");
+  assert.ok(await p.isVisible("[data-act=noteLocate]:focus"));
+  await p.click("[data-act=next]");
+  assert.equal(await p.inputValue("#searchNotes"), "");
+  assert.equal(await p.innerText("[data-act=noteFilter].selected"), "有注释的记录");
+  assert.match(await p.innerText("#notes summary"), /next/);
+});
+
+test("HTML export rejects a mismatched viewer version and preserves selections for retry", async (t) => {
+  const p = await openPage(t);
+  const downloads = [];
+  p.on("download", (d) => downloads.push(d.suggestedFilename()));
+  await p.route(
+    "**/assets/viewer.js*",
+    (r) =>
+      r.fulfill({
+        contentType: "text/javascript",
+        body: "// csTimer viewer 0.0.0\n",
+      }),
+    { times: 1 },
+  );
+  await p.click("[data-act=export]");
+  await p.check("[name=notes]");
+  await p.click("#saveExport");
+  await p.waitForSelector("#modalError:not(:empty)");
+  assert.deepEqual(downloads, []);
+  assert.ok(await p.isEnabled("#saveExport"));
+  assert.ok(await p.isChecked("[name=notes]"));
+  const offline = await openOffline(t, await downloadExport(p));
+  await offline.click("nav [data-id=notes]");
+  assert.equal(await offline.innerText("#results"), "16 条注释");
+  assert.equal(downloads.length, 1);
 });

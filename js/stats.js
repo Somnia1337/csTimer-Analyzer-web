@@ -29,6 +29,15 @@ export function day(stamp) {
   const d = new Date(stamp * 1000);
   return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000;
 }
+// Relative keys contain a dash like fixed dates, so date-free exports omit both.
+export const rolling = (key) => key === "last-7" || key === "last-30";
+export const isoDay = (d) => new Date(d * 86400000).toISOString().slice(0, 10);
+function calendarRange(key, dates) {
+  const [a, b] = key.split(",");
+  const end = b ? Date.parse(b) / 86400000 : dates.reduce((x, y) => Math.max(x, y));
+  const start = rolling(key) ? end - Number(key.slice(5)) + 1 : Date.parse(a) / 86400000;
+  return [start, end];
+}
 export function adjacent(group, key, dnf) {
   const percent = key.endsWith("%") ? Number.parseInt(key, 10) : null;
   if (percent > 50) return { overlap: true };
@@ -41,9 +50,7 @@ export function adjacent(group, key, dnf) {
     size,
     byDate = key.includes("-");
   if (byDate) {
-    const [a, b] = key.split(",");
-    split = Date.parse(a) / 86400000;
-    end = b ? Date.parse(b) / 86400000 : dates.reduce((x, y) => Math.max(x, y));
+    [split, end] = calendarRange(key, dates);
     size = end - split + 1;
     if (size < 1) return {};
   } else {
@@ -89,8 +96,8 @@ export function adjacent(group, key, dnf) {
       total,
       count,
       days: days.size,
-      from,
-      to,
+      from: rolling(key) ? start : from,
+      to: rolling(key) ? stop : to,
       mean: den && Number.isFinite(sum) ? Math.round(sum / den) : null,
       median: median(valid),
       p90: valid[Math.ceil(count * 0.9) - 1] ?? null,
@@ -153,17 +160,22 @@ export function localCalendar(report) {
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   for (const group of report.groups) {
     Object.assign(group, dateBounds(group.dates));
-    if (report.zone === zone) continue;
+    const ranges = group.sections.filter(
+      (s) =>
+        s.kind === "recent" &&
+        s.uid.includes("-") &&
+        (report.zone !== zone || (rolling(s.uid.slice(7)) && !s.period)),
+    );
+    if (report.zone === zone && !ranges.length) continue;
     const dates = group.dates.map(day);
     group.days = new Set(dates).size;
     const values = singles(group);
     const plus = new Set(group.plus);
     const failed = new Map(group.dnfs?.map((n, i) => [n, group.failed?.[i]]));
-    for (const section of group.sections) {
-      if (section.kind !== "recent" || !section.uid.includes("-")) continue;
-      const [a, b] = section.uid.slice(7).split(",");
-      const start = Date.parse(a) / 86400000,
-        end = b ? Date.parse(b) / 86400000 : Infinity;
+    for (const section of ranges) {
+      const key = section.uid.slice(7);
+      const [start, end] = calendarRange(key, dates);
+      const active = rolling(key) ? new Set() : null;
       const times = [];
       let count = 0,
         penalty = 0,
@@ -172,6 +184,7 @@ export function localCalendar(report) {
         worst = -Infinity;
       for (let i = 0; i < dates.length; i++) {
         if (dates[i] < start || dates[i] > end) continue;
+        active?.add(dates[i]);
         count++;
         const value = values?.[i];
         if (value == null) {
@@ -184,6 +197,7 @@ export function localCalendar(report) {
           times.push(value);
         }
       }
+      if (active) section.period = { start, end, days: active.size };
       section.summary = null;
       section.incomplete = Boolean(
         count &&

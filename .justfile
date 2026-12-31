@@ -6,6 +6,10 @@ build:
   rm pkg/README.md
   rm pkg/.gitignore
   node tools/example.mjs
+  node tools/viewer.mjs
+
+viewer:
+  node tools/viewer.mjs
 
 example:
   node tools/example.mjs
@@ -21,6 +25,7 @@ check-core:
   cargo test --locked
   node --test tests/test_wasm.mjs tests/test_state.mjs
   node tools/example.mjs --check
+  node tools/viewer.mjs --check
 
 check: check-core
   node --test tests/test_web.cjs

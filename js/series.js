@@ -1,5 +1,6 @@
 import { t } from "./locale.js";
 import { applies, kinds } from "./state.js";
+import { rolling } from "./stats.js";
 import { icon, num, safe } from "./ui-manager.js";
 
 // The UI uses milliseconds so 0 (automatic) is independent of the bin size Rust
@@ -8,9 +9,11 @@ export const defaults = {
   trend: [{ key: "single" }, { key: "ao12" }, { key: "ao100" }, { key: "sr12" }],
   group: [{ key: "single", interval: 500 }],
   pb: [{ key: "single" }, { key: "ao5" }],
-  recent: ["200", "10%", "2026-01-01", "2025-01-01,2025-12-31"].map((key) => ({ key })),
+  recent: [{ key: "200" }, { key: "10%" }, { key: "2026-01-01" }, { key: "2025-01-01,2025-12-31" }],
   dnf: false,
 };
+
+export const derived = (key) => key.startsWith("sr") || rolling(key);
 
 export function analysisOptions(config, change, group) {
   const parts = [];
@@ -23,7 +26,7 @@ export function analysisOptions(config, change, group) {
         if (group && !applies(item, group)) continue;
       }
       const { key, interval } = item;
-      if (!key.startsWith("sr"))
+      if (!derived(key))
         parts.push(
           `${kind === "pb" ? "pbs" : kind}(${key}${kind === "group" ? `,${interval}` : ""})`,
         );
@@ -35,6 +38,7 @@ export function analysisOptions(config, change, group) {
 
 export function seriesName({ key, interval }, kind) {
   if (kind === "recent") {
+    if (rolling(key)) return t(`近 ${key.slice(5)} 天`, `Last ${key.slice(5)} days`);
     if (key.includes("-")) {
       const [start, end = t("最新", "Latest")] = key.split(",");
       return `${start} – ${end}`;

@@ -547,3 +547,85 @@ test("rolling 30-day summaries match explicit Rust ranges across leap day in rev
     }
   }
 });
+
+test("numeric names survive reordering and csTimer endpoint dates need no repair", () => {
+  for (const times of [
+    [3, 1, 2],
+    [1, 3, 2],
+    [3, 2, 1],
+  ]) {
+    start(
+      "summary",
+      times.map((t) => [[0, 1000], "", "", t]),
+      { name: 7, rank: 2, date: [times[0], times[2]] },
+    );
+    try {
+      const g = JSON.parse(report_session(0));
+      assert.deepEqual([g.name, g.rank, g.from, g.to, g.dates], ["7", 2, 1, 3, times]);
+      assert.deepEqual(JSON.parse(report_info()).errors, []);
+    } finally {
+      clear_analysis();
+    }
+  }
+});
+
+test("CubeDesk millisecond noise is tolerated without accepting fractions or overflow", () => {
+  const rows = [
+    [0, 8.001 * 1000],
+    [2000, 8001.000000000001],
+    [0, -8.001 * 1000],
+    [0, 0],
+    [0, 9000],
+    [0, 8001.25],
+    [2000, 4294967295],
+    [0, "1000"],
+  ].map((time, i) => [time, "", "", i]);
+  start("trend(single)\ntrend(ao5)", rows, { date: [0, 7] });
+  try {
+    const g = JSON.parse(report_session(0));
+    assert.deepEqual(g.sections[0].values, [8001, 10001, null, 0, 9000]);
+    assert.equal(g.sections[1].values[4], 9001);
+    assert.deepEqual(g.failed, [8001]);
+    assert.deepEqual(JSON.parse(report_info()).errors, [
+      { code: "error.time", id: 1, first: 6, count: 3 },
+    ]);
+  } finally {
+    clear_analysis();
+  }
+});
+
+test("undated solves stay aligned across PB, comments, count and calendar reports", () => {
+  const rows = [
+    [[0, 10000], null, "memo", null],
+    [[2000, 7000], "R", null, 0],
+    [[0, 8000]],
+    [[0, 7000], "U", "", 1704153600],
+  ];
+  start(
+    "trend(single)\npbs(single)\ncommented\nrecent(4)\nrecent(100%)\nrecent(1969-01-01,2025-01-01)",
+    rows,
+  );
+  try {
+    const g = JSON.parse(report_session(0));
+    assert.deepEqual(g.dates, [null, 0, null, 1704153600]);
+    assert.deepEqual([g.from, g.to, g.days], [0, 1704153600, 2]);
+    assert.deepEqual(g.sections[0].values, [10000, 9000, 8000, 7000]);
+    assert.deepEqual(
+      g.sections[1].rows.map((r) => r.at),
+      g.dates,
+    );
+    assert.deepEqual(
+      g.sections[2].rows.map((r) => [r.i, r.at, r.scr]),
+      [[1, null, ""]],
+    );
+    assert.deepEqual(
+      g.sections.slice(3).map((s) => s.summary.count),
+      [4, 4, 2],
+    );
+    assert.deepEqual(JSON.parse(report_info()).errors, [{ code: "undated", id: 1, count: 2 }]);
+    const bytes = Buffer.from(JSON.stringify({ session1: rows }));
+    assert.deepEqual(JSON.parse(window_scrambles(bytes, 1, 4, 4)), ["", "R", "", "U"]);
+  } finally {
+    clear_analysis();
+  }
+});

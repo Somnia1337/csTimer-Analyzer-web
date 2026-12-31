@@ -1,5 +1,7 @@
 import { rolling } from "./stats.js";
 // Report transformations have no DOM or storage dependencies.
+// Version 2 retains undated solves and accepts near-integer milliseconds.
+export const reportSchema = 2;
 export const kinds = ["trend", "group", "pb", "recent"];
 // A scope follows the displayed number, even when the csTimer storage key changes.
 export const applies = (item, group) =>
@@ -49,7 +51,7 @@ export const uid = (kind, item) =>
 export function normalizeSnapshot(data) {
   check(Array.isArray(data?.groups) && data.groups.length && Array.isArray(data.errors));
   const legacy = data.schema == null;
-  check(legacy || data.schema === 1);
+  check(legacy || data.schema === 1 || data.schema === reportSchema);
   const config = { ...data.config, dnf: data.config?.dnf ?? data.dnf };
   check(config.dnf === data.dnf);
 
@@ -100,7 +102,9 @@ export function normalizeSnapshot(data) {
         typeof group.name === "string" &&
         Array.isArray(group.dates) &&
         group.dates.length === n &&
-        group.dates.every(Number.isFinite) &&
+        group.dates.every(
+          (stamp) => Number.isFinite(stamp) || (data.schema === reportSchema && stamp === null),
+        ) &&
         (group.dnfs == null ||
           (Array.isArray(group.dnfs) &&
             group.dnfs.every(

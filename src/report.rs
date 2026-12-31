@@ -27,7 +27,7 @@ fn row(number: usize, record: &Record, value: Option<Milliseconds>) -> Value {
     fields.insert("i".to_owned(), number.into());
     fields.insert("t".to_owned(), record.time().into());
     fields.insert("state".to_owned(), record.solve_state().to_string().into());
-    fields.insert("at".to_owned(), record.date_time().timestamp().into());
+    fields.insert("at".to_owned(), record.timestamp().into());
     fields.insert("scr".to_owned(), record.scramble().into());
     fields.insert("msg".to_owned(), record.comment().into());
     if let Some(pb) = value {
@@ -100,7 +100,7 @@ pub fn session_delta(session: &Session, options: &[AnalysisOption], dnfasok: boo
 }
 
 pub fn session_report(session: &Session, options: &[AnalysisOption], dnfasok: bool) -> String {
-    let (from, to) = session.date_time();
+    let (from, to) = session.timestamps().unzip();
     let sections = sections(session, options, dnfasok);
     let mut result = Map::new();
     let dnfs = session
@@ -136,8 +136,8 @@ pub fn session_report(session: &Session, options: &[AnalysisOption], dnfasok: bo
     result.insert("id".to_owned(), Value::from(session.id));
     result.insert("rank".to_owned(), Value::from(session.rank()));
     result.insert("name".to_owned(), Value::from(session.name()));
-    result.insert("from".to_owned(), Value::from(from.timestamp()));
-    result.insert("to".to_owned(), Value::from(to.timestamp()));
+    result.insert("from".to_owned(), Value::from(from));
+    result.insert("to".to_owned(), Value::from(to));
     result.insert("days".to_owned(), Value::from(session.days_with_record()));
     result.insert("summary".to_owned(), summary(session, dnfasok));
     result.insert("sections".to_owned(), Value::Array(sections));
@@ -145,7 +145,7 @@ pub fn session_report(session: &Session, options: &[AnalysisOption], dnfasok: bo
     let dates = session
         .records()
         .iter()
-        .map(|r| Value::from(r.date_time().timestamp()))
+        .map(|r| Value::from(r.timestamp()))
         .collect();
     result.insert("dates".to_owned(), Value::Array(dates));
     Value::Object(result).to_string()

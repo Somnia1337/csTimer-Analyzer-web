@@ -13,7 +13,7 @@ import { AppError } from "./error-handler.js";
 import { expandPreview, omitted } from "./example.js";
 import { diagnostic, locale, setLanguage, t } from "./locale.js";
 import { analysisOptions, derived } from "./series.js";
-import { applies, normalizeSnapshot, retained } from "./state.js";
+import { applies, normalizeSnapshot, reportSchema, retained } from "./state.js";
 import { localCalendar } from "./stats.js";
 
 function measure(name, options) {
@@ -109,7 +109,7 @@ async function analyze({ config, file, sample, base, change }, progress) {
     change &&
     !derived(change.item.key) &&
     sourceId &&
-    base?.schema === 1 &&
+    base?.schema === reportSchema &&
     base.sourceId === sourceId &&
     base.zone === zone &&
     base.dnf === config.dnf;
@@ -129,7 +129,7 @@ async function analyze({ config, file, sample, base, change }, progress) {
           );
       throw new AppError([message, ...errors.map(diagnostic)].join("\n"));
     }
-    const report = { errors, show, dnf, sourceId, zone, schema: 1, config, groups: [] };
+    const report = { errors, show, dnf, sourceId, zone, schema: reportSchema, config, groups: [] };
     let wasm = 0,
       parse = 0,
       longest = 0;

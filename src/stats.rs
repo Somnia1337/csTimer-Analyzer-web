@@ -127,7 +127,7 @@ impl Session {
     pub fn days_with_record(&self) -> usize {
         self.records()
             .iter()
-            .map(|r| r.date_time().with_timezone(&chrono::Local).date_naive())
+            .filter_map(|r| r.local_date_time().map(|date| date.date_naive()))
             .collect::<HashSet<NaiveDate>>()
             .len()
     }

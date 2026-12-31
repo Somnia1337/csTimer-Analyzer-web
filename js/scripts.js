@@ -197,7 +197,8 @@ function metrics(s) {
   return `<dl class="metrics">${body}</dl><div class="states">${states}${s === currentGroup().summary ? `<button data-act="info" class="${report.dnf ? "accent" : ""}">${report.dnf ? t("平均含 DNF", "DNF included") : t("DNF 设置", "DNF settings")}</button>` : ""}</div>`;
 }
 function dateRange(a) {
-  if (!a.dates) return `<div class="dates">${num(a.summary.count)}${t(" 次复原", " solves")}</div>`;
+  if (a.from == null)
+    return `<div class="dates">${num(a.summary.count)}${t(" 次复原", " solves")}</div>`;
   const span = Math.max(a.days, day(a.to) - day(a.from) + 1);
   return `<div class="dates">
     <span>${num(a.summary.count)}${t(" 次复原", " solves")}</span>
@@ -510,11 +511,14 @@ function showSolves(title, indices) {
 function noSolves(key) {
   const msg = t("此范围内没有记录。", "No solves in this period.");
   if (!key.includes("-")) return msg;
+  if (currentGroup().from == null)
+    return t("本组没有带日期的记录。", "No dated solves in this session.");
   const [start, end = start] = key.split(",").map(Date.parse);
   let nearest = 0,
     distance = Infinity;
   const dates = currentGroup().dates;
   for (const [i, stamp] of dates.entries()) {
+    if (stamp == null) continue;
     const time = Date.parse(short(stamp).replaceAll(".", "-"));
     const diff = Math.max(start - time, time - end, 0);
     if (diff < distance) {
@@ -812,7 +816,7 @@ function comparison(key, index) {
   if (!a || !b) return `${!b ? t("本段", "Current") : t("上一段", "Previous")} · ${none}`;
   const span = (r) => {
     const numbers = `#${num(r.first)}–${num(r.last)}`;
-    if (!currentGroup().dates) return numbers;
+    if (!r.days) return numbers;
     const dates = r.from === r.to ? isoDay(r.from) : `${isoDay(r.from)} – ${isoDay(r.to)}`;
     return r.last - r.first + 1 === r.total
       ? `${numbers} · ${dates}`
@@ -840,7 +844,7 @@ function comparison(key, index) {
   ];
   const prev = t("上一段", "Previous"),
     now = t("本段", "Current");
-  if (!currentGroup().dates) rows.shift();
+  if (!a.days || !b.days) rows.shift();
   return `<p>${prev} · ${span(a)}<br>${now} · ${span(b)}</p><table><thead><tr><th></th><th>${prev}</th><th>${now}</th><th>${t("变化", "Change")}</th></tr></thead><tbody>${rows.map(([label, value, delta]) => `<tr><th>${label}</th><td>${value(a)}</td><td>${value(b)}</td><td>${delta}</td></tr>`).join("")}</tbody></table><p>${t("用时越低越快。中位数和 P90 只计成功单次，Sub 15 以全部尝试为分母。", "Lower times are faster. Median and P90 use valid solves. Sub 15 uses all attempts.")}</p>`;
 }
 function activePB() {

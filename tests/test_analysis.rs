@@ -296,3 +296,25 @@ fn string_parsers_match_the_legacy_entry_points() {
         "trend(ao12)"
     );
 }
+
+#[test]
+fn undated_records_keep_their_scores_without_a_calendar_day() {
+    let input = json!({
+        "session1": [[[0, 8_000.999_999_999_999], null, "note", null], [[2000, 6000]]],
+        "properties": {"sessionData": json!({"1": {"name": 7, "rank": 2}}).to_string()}
+    });
+    let (sessions, diagnostics) =
+        cstimer_analyzer_web::parser::parse_sessions_with_errors(&input.to_string());
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(sessions.len(), 1);
+    for group in sessions {
+        assert_eq!(group.name(), "7");
+        assert_eq!(group.timestamps(), None);
+        assert_eq!(group.days_with_record(), 0);
+        assert_eq!(group.summary(false).2, Some(8001));
+        for record in group.records() {
+            assert_eq!(record.timestamp(), None);
+            assert!(!record.to_string().contains("1970"));
+        }
+    }
+}

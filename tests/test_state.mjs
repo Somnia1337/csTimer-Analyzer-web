@@ -429,3 +429,31 @@ test("flat and cached example previews preserve penalties, zeroes and per-sessio
     assert.deepEqual(expandPreview(sample), expected);
   }
 });
+
+test("calendar gaps never become epoch dates or displace solve numbers", async () => {
+  const { localCalendar, dateBounds } = await import("../js/stats.js");
+  const dates = [null, 86400, null, 0, null];
+  const group = {
+    dates,
+    singles: [1, 2, 3, 4, 5],
+    summary: { count: 5 },
+    sections: [
+      { kind: "recent", uid: "recent:last-7" },
+      { kind: "recent", uid: "recent:1969-01-01" },
+    ],
+  };
+  localCalendar({ groups: [group] });
+  assert.deepEqual([group.from, group.to, group.days, group.outOfOrder], [0, 86400, 2, true]);
+  assert.deepEqual(
+    group.sections.map((s) => s.summary.count),
+    [2, 2],
+  );
+  assert.equal(adjacent(group, "last-7", false).current.total, 2);
+  assert.equal(adjacent(group, "1", false).current.days, 0);
+  assert.equal(dateBounds(dates, 4).from, null);
+  group.dates.fill(null);
+  localCalendar({ groups: [group] });
+  assert.deepEqual([group.from, group.to, group.days], [null, null, 0]);
+  assert.ok(group.sections.every((s) => !s.summary && !s.period));
+  assert.ok(!adjacent(group, "last-7", false).current);
+});

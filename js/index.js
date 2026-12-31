@@ -32,7 +32,7 @@ import {
   viewAction,
 } from "./scripts.js";
 import { defaults, derived } from "./series.js";
-import { beforeChange, moveRange, normalizeSnapshot } from "./state.js";
+import { beforeChange, moveRange, normalizeSnapshot, reportSchema } from "./state.js";
 import { localCalendar, singles } from "./stats.js";
 import { $, validateFile } from "./ui-manager.js";
 
@@ -172,6 +172,22 @@ function windowMoves(button, end) {
   const group = report.groups[groupIndex],
     version = report.sourceId,
     sample = example;
+  // Recovered rows can shift PB indices in snapshots created by older parsers.
+  if (
+    report.schema !== reportSchema &&
+    report.errors.some(
+      (e) =>
+        e.id === group.id &&
+        e.first <= end &&
+        (e.code === "error.time" || e.code === "error.shape" || e.code === "error.epoch"),
+    )
+  ) {
+    $("modalError").textContent = t(
+      "旧报告跳过了记录，请重新导入文件后查看打乱。",
+      "Reimport the file to check scrambles for a report with skipped solves.",
+    );
+    return;
+  }
   async function read(file) {
     if (!button.isConnected) return;
     button.disabled = true;

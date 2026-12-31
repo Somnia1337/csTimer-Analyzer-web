@@ -21,6 +21,8 @@ Features:
 2. Open [csTimer-Analyzer-web](https://somnia1337.github.io/csTimer-Analyzer-web/). The example loads automatically on your first visit. You can import a file while it loads. Cancelling the file picker keeps the example.
 3. Click "Import" and select or drop the `.txt` file you downloaded (up to 256 MiB). Open “View diagnostics” to see why records were skipped, how many were skipped and where the first one occurred in its source session. Charts number valid records only.
 
+Solves with missing scrambles or comments are kept. Solves without a date still count toward session statistics, PBs and Recent ranges by count or percentage. Practice days and date ranges use only dated solves. Reimport the original file to recover solves skipped by an older version.
+
 Click the session name and type `#01` to find session 1. Use the arrow keys and Enter to select a session. Click a missing average in Trends to inspect its window, or click a PB chart to open the record that set the best time.
 
 Click "+" next to the statistics in Trends, Distribution or PB history to add one. Select a tag and click it again to edit or delete it. On a touchscreen, swipe the tags horizontally. The “+” stays on the right. With a mouse, hover over a tag and click “×” to remove it directly.

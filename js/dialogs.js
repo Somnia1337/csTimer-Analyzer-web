@@ -198,7 +198,7 @@ function recentFields(items, group, previous) {
   const max = Math.max(group.summary.count, Number(previous?.key) || 0);
   const counts = [50, 100, 200, 500].filter((n) => n <= max);
   const count = counts.find((n) => !items.some((item) => item.key === String(n))) ?? max;
-  const date = (stamp) => short(stamp).replaceAll(".", "-");
+  const date = (stamp) => (stamp == null ? "" : short(stamp).replaceAll(".", "-"));
   const types = [
     ["count", t("按次数", "Count")],
     ["percent", t("按比例", "Percent")],

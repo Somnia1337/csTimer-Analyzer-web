@@ -37,7 +37,9 @@ async function snapshot(report, selected, { dates, notes, moves }) {
     config,
     show: report.show,
     dnf: report.dnf,
-    errors: [],
+    errors: dates
+      ? report.errors.filter((e) => e.code === "undated" && selected.some((g) => g.id === e.id))
+      : [],
     zone: dates ? report.zone : undefined,
   };
 }

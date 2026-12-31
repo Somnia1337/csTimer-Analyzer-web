@@ -2919,3 +2919,91 @@ test("HTML export rejects a mismatched viewer version and preserves selections f
   assert.equal(await offline.innerText("#results"), "16 条注释");
   assert.equal(downloads.length, 1);
 });
+
+test("numeric session names govern scoped tags even when their rank stays fixed", async (t) => {
+  const p = await openPage(t);
+  const data = practice([1, 2, 3]);
+  async function load(name, file) {
+    data.properties.sessionData = JSON.stringify({
+      1: { rank: 2, name, date: [1704110400, 1704283200] },
+    });
+    await loadFixture(p, data, file);
+    assert.equal(await p.innerText(".groupName h1"), String(name));
+  }
+  await load(7, "one.txt");
+  await p.click(".add");
+  await p.click("[data-type=sr]");
+  await p.check("#onlyGroup");
+  await confirmStat(p);
+  await load(7, "same.txt");
+  assert.equal(await p.locator(".scoped").count(), 1);
+  await load(8, "other.txt");
+  assert.equal(await p.locator(".scoped").count(), 0);
+});
+
+test("undated solves survive reload and offline export without invented practice days", async (t) => {
+  const p = await openPage(t);
+  const data = practice([1, 2, 3, 4]);
+  data.session1[0] = [[0, 8.001 * 1000], null, "memo", null];
+  data.session1[2] = [[0, 9000]];
+  data.session2 = [[[0, 12000], null, "other", null], [[0, 11000]]];
+  data.properties.sessionData = JSON.stringify({ 1: { rank: 1 }, 2: { rank: 2 } });
+  await loadFixture(p, data, "undated.txt");
+  await p.click("nav [data-id=recent]");
+  await p.click(".add");
+  await p.click("[data-type=rolling]");
+  await confirmStat(p);
+  await p.reload();
+  async function check(page) {
+    assert.match(await page.innerText(".dates"), /4 次复原.*2024.01.02.*2024.01.04.*2 \/ 3 天/s);
+    await page.click("details.warning summary");
+    assert.match(await page.innerText("details.warning"), /session1 已保留 2 条无日期记录/);
+    await page.click("nav [data-id=notes]");
+    assert.equal(await page.innerText("#notes summary time"), "—");
+    assert.match(await page.innerText("#notes summary"), /8\.001/);
+    await page.click("nav [data-id=recent]");
+    assert.match(await page.locator(".rangeLabel").first().innerText(), /近 7 天.*2 天.*2 条记录/s);
+    assert.match(await page.locator(".rangeLabel").nth(1).innerText(), /4 条记录/);
+    await page.click("[data-act=next]");
+    assert.equal(await page.innerText(".dates"), "2 次复原");
+    assert.match(await page.innerText("#panel"), /本组没有带日期的记录/);
+    assert.equal(await page.locator("[data-act=day]").count(), 0);
+    const row = page.locator(".range").first();
+    await row.hover();
+    await row.locator("[data-act=adjacent]").click();
+    assert.match(await row.innerText(), /无练习记录/);
+    assert.doesNotMatch(await page.innerText("main"), /1970|NaN|Invalid Date/);
+    await page.click("[data-act=prev]");
+  }
+  await check(p);
+  await p.click("[data-act=export]");
+  await p.check("[name=notes]");
+  await p.click("#allGroups");
+  await check(await openOffline(t, await downloadExport(p)));
+  await p.click("[data-act=export]");
+  await p.uncheck("[name=dates]");
+  const file = await downloadExport(p);
+  const snapshot = JSON.parse(file.toString().match(/id="snapshot">(.+?)<\/script>/s)[1]);
+  assert.deepEqual(snapshot.errors, []);
+  assert.ok(snapshot.groups.every((g) => !("dates" in g)));
+});
+
+test("older reports with skipped rows require reimport before looking up affected PB scrambles", async (t) => {
+  const p = await openPage(t);
+  await loadFixture(p, practice([1, 2, 3, 4, 5]), "old.txt");
+  await p.evaluate(async () => {
+    const { loadReport, saveReport } = await import("./js/db.js");
+    const saved = await loadReport();
+    saved.report.schema = 1;
+    saved.report.errors = [{ code: "error.shape", id: 1, first: 1, count: 1 }];
+    await saveReport(saved);
+  });
+  await p.reload();
+  await p.click("nav [data-id=pb]");
+  await p.click('.stats [data-act=choose][data-id="1"]');
+  await p.click('details[data-pb="5"] summary');
+  await p.click("[data-act=window]");
+  await p.click("[data-act=moves]");
+  assert.match(await p.innerText("#modalError"), /重新导入文件/);
+  assert.equal(await p.locator(".solve code").count(), 0);
+});

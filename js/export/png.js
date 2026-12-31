@@ -82,7 +82,7 @@ export function paint(canvas, group, { s, range, axis }, options) {
   const meta = [
     options.name ? group.name : "",
     span,
-    bounds ? `${short(bounds.from)} – ${short(bounds.to)}` : "",
+    bounds?.from != null ? `${short(bounds.from)} – ${short(bounds.to)}` : "",
   ].filter(Boolean);
   label(meta.join("   ·   "), pad, top + 17, 14, muted);
   top += 33;

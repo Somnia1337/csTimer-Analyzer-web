@@ -69,6 +69,11 @@ export function diagnostic(entry) {
         `${session} 的编号缺失、无效或重复，使用编号 ${rank}。`,
         `${session} has a missing, invalid or duplicate rank. Using rank ${rank}.`,
       );
+    case "undated":
+      return t(
+        `${session} 已保留 ${count} 条无日期记录，按日期统计时不计入。`,
+        `${session} kept ${count} undated solve(s). Date-based statistics exclude them.`,
+      );
     case "date":
       return t(
         `${session} 的日期缺失或无效，已使用有效记录的日期范围。`,

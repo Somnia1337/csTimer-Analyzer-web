@@ -53,7 +53,7 @@ pub struct Record {
     time: Milliseconds,
     scramble: String,
     comment: String,
-    date_time: i64,
+    date_time: Option<i64>,
 }
 
 impl Record {
@@ -64,6 +64,16 @@ impl Record {
         scramble: String,
         comment: String,
         date_time: i64,
+    ) -> Self {
+        Self::with_timestamp(solve_state, time, scramble, comment, Some(date_time))
+    }
+
+    pub(crate) const fn with_timestamp(
+        solve_state: SolveState,
+        time: Milliseconds,
+        scramble: String,
+        comment: String,
+        date_time: Option<i64>,
     ) -> Self {
         Self {
             solve_state,
@@ -94,9 +104,21 @@ impl Record {
         &self.comment
     }
 
+    /// Unix seconds when supplied by the export. Zero is a valid timestamp.
+    pub const fn timestamp(&self) -> Option<i64> {
+        self.date_time
+    }
+
+    pub(crate) fn local_date_time(&self) -> Option<DateTime<chrono::Local>> {
+        DateTime::from_timestamp(self.date_time?, 0).map(|date| date.with_timezone(&chrono::Local))
+    }
+
     /// The date-time of a `Record`, in `chrono::DateTime`.
+    /// This legacy accessor defaults to the Unix epoch. Use `timestamp` to detect missing dates.
     pub fn date_time(&self) -> DateTime<chrono::Utc> {
-        DateTime::from_timestamp(self.date_time, 0).unwrap_or_default()
+        self.date_time
+            .and_then(|s| DateTime::from_timestamp(s, 0))
+            .unwrap_or_default()
     }
 }
 
@@ -143,9 +165,10 @@ impl fmt::Display for Record {
         write!(
             f,
             "@{}\n\n{}- {}{cs}`{}`\n- {}{cs}{}\n{}",
-            self.date_time()
-                .with_timezone(&chrono::Local)
-                .format("%Y-%m-%d %H:%M:%S"),
+            self.local_date_time().map_or_else(
+                || "—".to_owned(),
+                |date| date.format("%Y-%m-%d %H:%M:%S").to_string()
+            ),
             solve_state,
             t!("record.time"),
             self.time.to_readable_string(),

@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use chrono::{DateTime, Local, Offset};
+use num_traits::ToPrimitive;
 use serde_json::{Value, json};
 
 use crate::options::AnalysisOption;
@@ -32,6 +33,7 @@ pub(crate) enum Diagnostic {
     },
     Rank(usize, usize),
     Date(usize),
+    Undated(usize, usize),
     Skipped {
         id: usize,
         first: usize,
@@ -49,6 +51,7 @@ impl Diagnostic {
             }
             Self::BadSession(id) => t!("error.bad-session", id = id).into_owned(),
             Self::Rank(id, rank) => t!("error.bad-rank", id = id, rank = rank).into_owned(),
+            Self::Undated(id, count) => t!("error.undated", id = id, count = count).into_owned(),
             Self::Date(id) => t!("error.bad-date", id = id).into_owned(),
             Self::Skipped {
                 id,
@@ -74,6 +77,7 @@ impl Diagnostic {
             }
             Self::BadSession(id) => json!({"code":"session","id":id}),
             Self::Rank(id, rank) => json!({"code":"rank","id":id,"rank":rank}),
+            Self::Undated(id, count) => json!({"code":"undated","id":id,"count":count}),
             Self::Date(id) => json!({"code":"date","id":id}),
             Self::Skipped {
                 id,
@@ -138,26 +142,32 @@ pub(crate) fn parse_export(input: &str) -> (Vec<Session>, Vec<Diagnostic>) {
             errors.push(Diagnostic::Rank(id, next));
             next
         });
-        let name = meta
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map_or_else(|| rank.to_string(), str::to_owned);
+        let name = match meta.get("name") {
+            Some(Value::Number(n)) => n.to_string(),
+            Some(Value::String(s)) if !s.trim().is_empty() => s.trim().to_owned(),
+            _ => rank.to_string(),
+        };
 
-        let first_time = first.date_time().timestamp();
+        let undated = records.iter().filter(|r| r.timestamp().is_none()).count();
         let actual = records
             .iter()
-            .fold((first_time, first_time), |(min, max), r| {
-                let epoch = r.date_time().timestamp();
-                (min.min(epoch), max.max(epoch))
-            });
-        if meta
-            .get("date")
-            .and_then(|dates| Some((timestamp(dates.get(0)?)?, timestamp(dates.get(1)?)?)))
-            .is_none_or(|(start, end)| start > actual.0 || end < actual.1)
-        {
-            errors.push(Diagnostic::Date(id));
+            .filter_map(Record::timestamp)
+            .map(|t| (t, t))
+            .reduce(|(min, max), (t, _)| (min.min(t), max.max(t)));
+        if undated > 0 {
+            errors.push(Diagnostic::Undated(id, undated));
+        } else if let Some((min, max)) = actual {
+            // csTimer writes the first and last rows, even when dates are out of order.
+            let endpoints = first
+                .timestamp()
+                .zip(records.last().and_then(Record::timestamp));
+            let declared = meta
+                .get("date")
+                .and_then(|dates| Some((timestamp(dates.get(0)?)?, timestamp(dates.get(1)?)?)));
+            if declared != endpoints && declared.is_none_or(|(start, end)| start > min || end < max)
+            {
+                errors.push(Diagnostic::Date(id));
+            }
         }
         let mut session = Session::from(rank, name, actual, records);
         session.id = id;
@@ -242,6 +252,26 @@ fn parse_records(rows: &[Value], id: usize, errors: &mut Vec<Diagnostic>) -> Vec
     records
 }
 
+fn milliseconds(value: &Value) -> Option<i64> {
+    if let Some(ms) = value.as_i64() {
+        return Some(ms);
+    }
+    // CubeDesk seconds multiplied by 1000 can land just off an integer millisecond.
+    let ms = value.as_f64()?;
+    let rounded = ms.round();
+    if (ms - rounded).abs() > 2.0 * f64::EPSILON * ms.abs() {
+        return None;
+    }
+    rounded.to_i64()
+}
+
+fn optional_text(value: Option<&Value>) -> Result<&str, &'static str> {
+    match value {
+        None | Some(Value::Null) => Ok(""),
+        Some(text) => text.as_str().ok_or("error.shape"),
+    }
+}
+
 fn parse_record(row: &Value) -> Result<Record, &'static str> {
     let timing = row.get(0).ok_or("error.shape")?;
     let mut state = match timing.get(0).and_then(Value::as_i64) {
@@ -250,17 +280,20 @@ fn parse_record(row: &Value) -> Result<Record, &'static str> {
         Some(-1) => SolveState::Dnf,
         _ => return Err("error.shape"),
     };
-    let raw = timing.get(1).and_then(Value::as_i64).ok_or("error.time")?;
+    let raw = timing.get(1).and_then(milliseconds).ok_or("error.time")?;
     let mut millis = Milliseconds::try_from(raw.unsigned_abs()).map_err(|_| "error.time")?;
     if raw < 0 {
         state = SolveState::Dnf;
     } else if state.is_plus2() {
         millis = millis.checked_add(2000).ok_or("error.time")?;
     }
-    let scramble = row.get(1).and_then(Value::as_str).ok_or("error.shape")?;
-    let comment = row.get(2).and_then(Value::as_str).ok_or("error.shape")?;
-    let epoch = row.get(3).and_then(timestamp).ok_or("error.epoch")?;
-    Ok(Record::from(
+    let scramble = optional_text(row.get(1))?;
+    let comment = optional_text(row.get(2))?;
+    let epoch = match row.get(3) {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(timestamp(value).ok_or("error.epoch")?),
+    };
+    Ok(Record::with_timestamp(
         state,
         millis,
         scramble.to_owned(),

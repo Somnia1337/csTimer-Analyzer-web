@@ -26,6 +26,7 @@ export function success(values, n) {
 
 // Calendar ordinals, not elapsed 24-hour periods across DST transitions.
 export function day(stamp) {
+  if (stamp == null) return null;
   const d = new Date(stamp * 1000);
   return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000;
 }
@@ -34,7 +35,9 @@ export const rolling = (key) => key === "last-7" || key === "last-30";
 export const isoDay = (d) => new Date(d * 86400000).toISOString().slice(0, 10);
 function calendarRange(key, dates) {
   const [a, b] = key.split(",");
-  const end = b ? Date.parse(b) / 86400000 : dates.reduce((x, y) => Math.max(x, y));
+  const end = b
+    ? Date.parse(b) / 86400000
+    : dates.reduce((x, y) => (y == null ? x : Math.max(x, y)), -Infinity);
   const start = rolling(key) ? end - Number(key.slice(5)) + 1 : Date.parse(a) / 86400000;
   return [start, end];
 }
@@ -52,7 +55,7 @@ export function adjacent(group, key, dnf) {
   if (byDate) {
     [split, end] = calendarRange(key, dates);
     size = end - split + 1;
-    if (size < 1) return {};
+    if (!Number.isFinite(end) || size < 1) return {};
   } else {
     size = percent ? Math.ceil((length * percent) / 100) : Number(key);
     if (2 * size > length) return { missing: 2 * size - length };
@@ -71,10 +74,10 @@ export function adjacent(group, key, dnf) {
       total = 0;
     for (let i = byDate ? 0 : start; i < (byDate ? length : stop + 1); i++) {
       const at = byDate ? dates[i] : i;
-      if (at < start || at > stop) continue;
+      if (at == null || at < start || at > stop) continue;
       first ??= i + 1;
       last = i + 1;
-      if (group.dates) {
+      if (group.dates?.[i] != null) {
         const date = byDate ? at : day(group.dates[i]);
         days.add(date);
         from = Math.min(from, date);
@@ -96,8 +99,8 @@ export function adjacent(group, key, dnf) {
       total,
       count,
       days: days.size,
-      from: rolling(key) ? start : from,
-      to: rolling(key) ? stop : to,
+      from: rolling(key) ? start : days.size ? from : null,
+      to: rolling(key) ? stop : days.size ? to : null,
       mean: den && Number.isFinite(sum) ? Math.round(sum / den) : null,
       median: median(valid),
       p90: valid[Math.ceil(count * 0.9) - 1] ?? null,
@@ -144,13 +147,15 @@ function mean(list) {
 }
 
 export function dateBounds(dates, first = 0) {
-  let from = dates[first],
-    to = from,
+  let from = null,
+    to = null,
     outOfOrder = false;
-  for (let i = first + 1; i < dates.length; i++) {
-    from = Math.min(from, dates[i]);
-    to = Math.max(to, dates[i]);
-    if (dates[i] < dates[i - 1]) outOfOrder = true;
+  for (let i = first; i < dates.length; i++) {
+    const stamp = dates[i];
+    if (stamp == null) continue;
+    if (to != null && stamp < to) outOfOrder = true;
+    from = Math.min(from ?? stamp, stamp);
+    to = Math.max(to ?? stamp, stamp);
   }
   return { from, to, outOfOrder };
 }
@@ -168,11 +173,18 @@ export function localCalendar(report) {
     );
     if (report.zone === zone && !ranges.length) continue;
     const dates = group.dates.map(day);
-    group.days = new Set(dates).size;
+    const days = new Set(dates);
+    days.delete(null);
+    group.days = days.size;
     const values = singles(group);
     const plus = new Set(group.plus);
     const failed = new Map(group.dnfs?.map((n, i) => [n, group.failed?.[i]]));
     for (const section of ranges) {
+      if (!group.days) {
+        section.summary = section.period = null;
+        section.incomplete = false;
+        continue;
+      }
       const key = section.uid.slice(7);
       const [start, end] = calendarRange(key, dates);
       const active = rolling(key) ? new Set() : null;
@@ -183,7 +195,7 @@ export function localCalendar(report) {
         best = Infinity,
         worst = -Infinity;
       for (let i = 0; i < dates.length; i++) {
-        if (dates[i] < start || dates[i] > end) continue;
+        if (dates[i] == null || dates[i] < start || dates[i] > end) continue;
         active?.add(dates[i]);
         count++;
         const value = values?.[i];
